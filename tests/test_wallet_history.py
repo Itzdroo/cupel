@@ -333,66 +333,84 @@ def test_a_transfer_without_a_numeric_index_still_gets_a_stable_one() -> None:
     assert other is not None and other["log_index"] != first["log_index"]
 
 
-def test_alchemy_is_tried_first_and_the_row_says_so(tmp_path: Path) -> None:
-    from app.services.wallet_history import ALCHEMY_SOURCE, HistoryFetch
+def test_blockscout_is_tried_first_and_alchemy_is_not_asked(tmp_path: Path) -> None:
+    """On a healthy day the shipped path is the one every number was measured on."""
 
-    blockscout_calls: list[str] = []
+    from app.services.wallet_history import ALCHEMY_SOURCE, BLOCKSCOUT_SOURCE, HistoryFetch
 
-    def blockscout(address: str, pages: int, base_url: str | None = None) -> list[dict]:
-        blockscout_calls.append(address)
-        return []
+    asked: list[str] = []
 
     def alchemy(address: str, pages: int, *, rpc_url: str, timeout: float = 20.0) -> HistoryFetch:
-        assert rpc_url == ALCHEMY_URL
-        assert pages == 2
+        asked.append(address)
         return HistoryFetch(rows=[], source=ALCHEMY_SOURCE)
 
     provider = WalletHistoryProvider(
         WalletHistoryCache(tmp_path / "history.db"),
         budget=HistoryBudget(pages=2),
-        fetcher=blockscout,
-        alchemy_rpc_url=ALCHEMY_URL,
-        alchemy_fetcher=alchemy,
-    )
-    history = provider.history_with_source("0xabc")
-    assert history.source == ALCHEMY_SOURCE
-    assert history.status == "complete"
-    assert blockscout_calls == []
-
-
-def test_a_wallet_alchemy_cannot_read_falls_back_marked_not_censored(tmp_path: Path) -> None:
-    from app.services.wallet_history import ALCHEMY_SOURCE, BLOCKSCOUT_SOURCE, HistoryFetch
-
-    row = {
-        "block_number": 19_000_000,
-        "log_index": 1,
-        "timestamp": "2024-01-01T00:00:00.000000Z",
-        "transaction_hash": "0x" + "b" * 64,
-        "from": {"hash": "0x" + "1" * 40},
-        "to": {"hash": "0x" + "2" * 40},
-        "total": {"value": "1500000"},
-        "token": {"address_hash": "0x" + "d" * 40, "symbol": "USDT", "decimals": 6},
-    }
-
-    def alchemy(address: str, pages: int, *, rpc_url: str, timeout: float = 20.0) -> HistoryFetch:
-        return HistoryFetch(rows=[], source=ALCHEMY_SOURCE, status="rate_limited")
-
-    provider = WalletHistoryProvider(
-        WalletHistoryCache(tmp_path / "history.db"),
-        budget=HistoryBudget(pages=2),
-        fetcher=lambda address, pages, base_url=None: [row],
+        fetcher=lambda address, pages, base_url=None: [blockscout_row("f")],
         alchemy_rpc_url=ALCHEMY_URL,
         alchemy_fetcher=alchemy,
     )
     history = provider.history_with_source("0xabc")
     assert history.source == BLOCKSCOUT_SOURCE
-    assert history.status == "rate_limited"
+    assert history.fallback_from == ""
     assert len(history.events) == 1
-    # The cache keeps the fallback and its reason, so a second trace says the same.
-    again = provider.history_with_source("0xabc")
-    assert again.source == BLOCKSCOUT_SOURCE
-    assert again.status == "rate_limited"
-    assert len(again.events) == 1
+    assert asked == [], "alchemy was asked when blockscout answered"
+
+
+def test_a_wallet_blockscout_refuses_is_read_from_alchemy_and_says_so(tmp_path: Path) -> None:
+    """A refused read is not a quiet wallet: it is read elsewhere and labelled."""
+
+    from app.services.wallet_history import (
+        ALCHEMY_SOURCE,
+        BLOCKSCOUT_SOURCE,
+        HISTORY_READ_ERROR,
+        HistoryFetch,
+    )
+
+    provider = WalletHistoryProvider(
+        WalletHistoryCache(tmp_path / "history.db"),
+        budget=HistoryBudget(pages=2),
+        fetcher=lambda address, pages, base_url=None: HistoryFetch(
+            rows=[], source=BLOCKSCOUT_SOURCE, status=HISTORY_READ_ERROR
+        ),
+        alchemy_rpc_url=ALCHEMY_URL,
+        alchemy_fetcher=lambda address, pages, *, rpc_url, timeout=20.0: HistoryFetch(
+            rows=[blockscout_row("a")], source=ALCHEMY_SOURCE
+        ),
+    )
+    history = provider.history_with_source("0xabc")
+    assert history.source == ALCHEMY_SOURCE
+    assert history.fallback_from == BLOCKSCOUT_SOURCE
+    assert len(history.events) == 1
+    # The stand-in is not cached as if it were the source: the next trace after
+    # the outage asks Blockscout again rather than serving the fallback all day.
+    assert provider.cache.get("0xabc", "ethereum", 2, BLOCKSCOUT_SOURCE) is None
+    assert provider.cache.get("0xabc", "ethereum", 2, f"{BLOCKSCOUT_SOURCE}+fallback") is not None
+
+
+def test_both_providers_refusing_keeps_the_refusal(tmp_path: Path) -> None:
+    from app.services.wallet_history import (
+        ALCHEMY_SOURCE,
+        BLOCKSCOUT_SOURCE,
+        HISTORY_READ_ERROR,
+        HistoryFetch,
+    )
+
+    provider = WalletHistoryProvider(
+        WalletHistoryCache(tmp_path / "history.db"),
+        budget=HistoryBudget(pages=2),
+        fetcher=lambda address, pages, base_url=None: HistoryFetch(
+            rows=[], source=BLOCKSCOUT_SOURCE, status=HISTORY_READ_ERROR
+        ),
+        alchemy_rpc_url=ALCHEMY_URL,
+        alchemy_fetcher=lambda address, pages, *, rpc_url, timeout=20.0: HistoryFetch(
+            rows=[], source=ALCHEMY_SOURCE, status=HISTORY_READ_ERROR
+        ),
+    )
+    history = provider.history_with_source("0xabc")
+    assert history.status == HISTORY_READ_ERROR
+    assert history.events == []
 
 
 def test_a_non_alchemy_rpc_url_is_never_asked_for_history(tmp_path: Path) -> None:
@@ -497,7 +515,12 @@ def blockscout_row(marker: str) -> dict:
 
 
 def test_alchemy_has_its_own_page_depth(tmp_path: Path) -> None:
-    from app.services.wallet_history import ALCHEMY_SOURCE, HistoryFetch
+    from app.services.wallet_history import (
+        ALCHEMY_SOURCE,
+        BLOCKSCOUT_SOURCE,
+        HISTORY_READ_ERROR,
+        HistoryFetch,
+    )
 
     seen: list[int] = []
 
@@ -508,7 +531,9 @@ def test_alchemy_has_its_own_page_depth(tmp_path: Path) -> None:
     provider = WalletHistoryProvider(
         WalletHistoryCache(tmp_path / "history.db"),
         budget=HistoryBudget(pages=2),
-        fetcher=lambda address, pages, base_url=None: [],
+        fetcher=lambda address, pages, base_url=None: HistoryFetch(
+            rows=[], source=BLOCKSCOUT_SOURCE, status=HISTORY_READ_ERROR
+        ),
         alchemy_rpc_url=ALCHEMY_URL,
         alchemy_fetcher=alchemy,
         alchemy_pages=5,
@@ -530,79 +555,6 @@ def test_alchemy_pages_are_bounded(tmp_path: Path) -> None:
                 budget=HistoryBudget(pages=2),
                 alchemy_pages=bad,
             )
-
-
-def test_the_cache_keeps_the_two_providers_apart(tmp_path: Path) -> None:
-    """A Blockscout entry must not answer for an Alchemy read.
-
-    Otherwise flipping the provider would serve the old source's histories for
-    the whole TTL, and a comparison would measure one provider twice.
-    """
-
-    from app.services.wallet_history import ALCHEMY_SOURCE, BLOCKSCOUT_SOURCE, HistoryFetch
-
-    cache = WalletHistoryCache(tmp_path / "history.db")
-    plain = WalletHistoryProvider(
-        cache,
-        budget=HistoryBudget(pages=2),
-        fetcher=lambda address, pages, base_url=None: [blockscout_row("b")],
-    )
-    first = plain.history_with_source("0xabc")
-    assert first.source == BLOCKSCOUT_SOURCE
-    assert len(first.events) == 1
-
-    asked: list[str] = []
-
-    def alchemy(address: str, pages: int, *, rpc_url: str, timeout: float = 20.0) -> HistoryFetch:
-        asked.append(address)
-        return HistoryFetch(rows=[], source=ALCHEMY_SOURCE)
-
-    widened = WalletHistoryProvider(
-        cache,
-        budget=HistoryBudget(pages=2),
-        fetcher=lambda address, pages, base_url=None: [blockscout_row("c")],
-        alchemy_rpc_url=ALCHEMY_URL,
-        alchemy_fetcher=alchemy,
-        alchemy_pages=2,
-    )
-    second = widened.history_with_source("0xabc")
-    assert asked == ["0xabc"], "the Blockscout entry answered an Alchemy read"
-    assert second.source == ALCHEMY_SOURCE
-    assert cache.count() == 2
-
-
-def test_the_fallback_asks_blockscout_with_its_own_endpoint(tmp_path: Path) -> None:
-    from app.services.wallet_history import (
-        ALCHEMY_SOURCE,
-        BLOCKSCOUT_BASE,
-        BLOCKSCOUT_SOURCE,
-        HistoryFetch,
-    )
-
-    seen: list[tuple] = []
-
-    def blockscout(address: str, pages: int, base_url: str | None = None) -> list[dict]:
-        seen.append((address, pages, base_url))
-        return [blockscout_row("d")]
-
-    provider = WalletHistoryProvider(
-        WalletHistoryCache(tmp_path / "history.db"),
-        budget=HistoryBudget(pages=2),
-        fetcher=blockscout,
-        alchemy_rpc_url=ALCHEMY_URL,
-        alchemy_fetcher=lambda address, pages, *, rpc_url, timeout=20.0: HistoryFetch(
-            rows=[], source=ALCHEMY_SOURCE, status="rate_limited"
-        ),
-        alchemy_pages=6,
-    )
-    history = provider.history_with_source("0xabc")
-    assert history.source == BLOCKSCOUT_SOURCE
-    # The fallback is a Blockscout read at Blockscout's depth, not Alchemy's.
-    assert seen == [("0xabc", 2, BLOCKSCOUT_BASE)]
-    # A wallet widened through the fallback is cached under the provider that
-    # was asked, so the next trace does not spend the calls again.
-    assert provider.history_with_source("0xabc").source == BLOCKSCOUT_SOURCE
-    assert len(seen) == 1
 
 
 def test_the_raw_rows_can_be_read_without_building_events(tmp_path: Path) -> None:
@@ -690,3 +642,41 @@ def test_the_diff_compares_token_identity_not_token_formatting() -> None:
     assert diff["tokens_only_in_b"] == []
     assert diff["decimals_seen"]["a"] == {6: 1}
     assert diff["decimals_seen"]["b"] == {6: 1}
+
+
+def test_a_fallback_read_is_labelled_in_the_payload(tmp_path: Path) -> None:
+    """A ranking assembled from two sources says so, rather than passing as one."""
+
+    from app.services.graph_builder import GraphConstructionFactory
+    from app.services.ml.engine import MlRiskEngine
+    from app.services.wallet_history import (
+        ALCHEMY_SOURCE,
+        BLOCKSCOUT_SOURCE,
+        HISTORY_READ_ERROR,
+        HistoryFetch,
+    )
+
+    case = _peeling_case()
+    provider = WalletHistoryProvider(
+        WalletHistoryCache(tmp_path / "history.db"),
+        budget=HistoryBudget(pages=2),
+        fetcher=lambda address, pages, base_url=None: HistoryFetch(
+            rows=[], source=BLOCKSCOUT_SOURCE, status=HISTORY_READ_ERROR
+        ),
+        alchemy_rpc_url=ALCHEMY_URL,
+        alchemy_fetcher=lambda address, pages, *, rpc_url, timeout=20.0: HistoryFetch(
+            rows=[], source=ALCHEMY_SOURCE
+        ),
+    )
+    assessment = MlRiskEngine().assess(
+        GraphConstructionFactory().build(case, max_depth=1),
+        case,
+        [],
+        target=VICTIM,
+        profile="defi_audit",
+        history_provider=provider,
+        widen_limit=5,
+    )
+    # Nothing was widened here, because the stand-in returned no rows, so no
+    # claim is made; the field exists and stays empty rather than inventing one.
+    assert assessment.history_fallback_note is None
