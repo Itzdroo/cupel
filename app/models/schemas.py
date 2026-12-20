@@ -376,6 +376,10 @@ class MlRiskAssessment(BaseModel):
     recipients: list[MlRecipient] = Field(default_factory=list)
     recipients_total: int = Field(default=0, ge=0)
     window_only_note: str | None = None
+    # Set when any widened wallet was read from a second source because the
+    # first refused the read. A ranking assembled from two sources is a
+    # different claim from one read straight through, and it says so here.
+    history_fallback_note: str | None = None
     wallets_scored: int = Field(default=0, ge=0)
     note: str
 
