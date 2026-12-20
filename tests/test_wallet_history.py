@@ -823,8 +823,8 @@ def test_a_retried_read_is_labelled_in_the_payload() -> None:
 
     assert assessment.history_fallback_note is None
     assert assessment.history_retry_note is not None
-    assert "read on a second attempt" in assessment.history_retry_note
-    assert "1 of the 1 widened" in assessment.history_retry_note
+    assert "answered only on a second attempt" in assessment.history_retry_note
+    assert "complete" in assessment.history_retry_note
 
 
 def test_a_wallet_read_from_the_fallback_is_not_counted_as_a_retry() -> None:
@@ -863,3 +863,72 @@ def test_a_wallet_read_from_the_fallback_is_not_counted_as_a_retry() -> None:
 
     assert assessment.history_fallback_note is not None
     assert assessment.history_retry_note is None
+
+
+def test_the_fallback_note_names_the_wallets_and_the_payload_carries_their_source() -> None:
+    """Counting the second-source rows is not something a reader can act on."""
+
+    from app.services.graph_builder import GraphConstructionFactory
+    from app.services.ml.engine import MlRiskEngine
+    from app.services.wallet_history import ALCHEMY_SOURCE, WalletHistory
+
+    class FallbackProvider(StubProvider):
+        def history_with_source(self, address: str, chain: str = "ethereum") -> WalletHistory:
+            self.asked.append(address.lower())
+            return WalletHistory(
+                events=self.extra.get(address.lower(), []),
+                source=ALCHEMY_SOURCE,
+                fallback_from=BLOCKSCOUT_SOURCE,
+            )
+
+    case = _peeling_case()
+    history = [event(LEAF, "0x" + f"{i:040x}", 1.0, 50 + i) for i in range(1, 9)]
+    assessment = MlRiskEngine().assess(
+        GraphConstructionFactory().build(case, max_depth=1),
+        case,
+        [],
+        target=VICTIM,
+        profile="defi_audit",
+        history_provider=FallbackProvider({LEAF: history}),
+    )
+
+    note = assessment.history_fallback_note
+    assert note is not None
+    assert LEAF.lower() in note.lower()
+    assert ALCHEMY_SOURCE in note
+    sources = {row.address.lower(): row.history_source for row in assessment.ranking}
+    assert sources[LEAF.lower()] == ALCHEMY_SOURCE
+
+
+def test_a_retried_read_that_was_cut_at_the_cap_says_partial_not_complete() -> None:
+    """The retry sentence reads the status, not the retry count."""
+
+    from app.services.graph_builder import GraphConstructionFactory
+    from app.services.ml.engine import MlRiskEngine
+    from app.services.wallet_history import HISTORY_PAGE_CAP, WalletHistory
+
+    class CappedRetryProvider(StubProvider):
+        def history_with_source(self, address: str, chain: str = "ethereum") -> WalletHistory:
+            self.asked.append(address.lower())
+            return WalletHistory(
+                events=self.extra.get(address.lower(), []),
+                source=BLOCKSCOUT_SOURCE,
+                status=HISTORY_PAGE_CAP,
+                retried=1,
+            )
+
+    case = _peeling_case()
+    history = [event(LEAF, "0x" + f"{i:040x}", 1.0, 50 + i) for i in range(1, 9)]
+    assessment = MlRiskEngine().assess(
+        GraphConstructionFactory().build(case, max_depth=1),
+        case,
+        [],
+        target=VICTIM,
+        profile="defi_audit",
+        history_provider=CappedRetryProvider({LEAF: history}),
+    )
+
+    note = assessment.history_retry_note
+    assert note is not None
+    assert "partial" in note and "truncated" in note
+    assert "complete" not in note
