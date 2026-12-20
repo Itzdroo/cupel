@@ -115,3 +115,22 @@ def test_the_justification_no_longer_reads_as_a_rank() -> None:
 def test_the_score_is_still_in_the_payload_for_anything_that_reads_it() -> None:
     for candidate in report().ranked_dispersal_candidates:
         assert 0.0 <= candidate.score <= 0.99
+
+
+def test_the_recommended_action_does_not_call_the_value_list_a_ranking() -> None:
+    """The action sent a reader to the largest transfer, not the highest risk.
+
+    On the documented case the top value card and the top risk-ranked wallet are
+    different addresses, and the page's own note says this list is not a ranking.
+    The action now names the order it is in and points at the risk ranking above.
+    """
+
+    actions = report().recommended_actions
+    value_actions = [line for line in actions if "dispersal candidate" in line]
+    assert value_actions, "the value list still has an action pointing at it"
+    line = value_actions[0]
+    assert "value order" in line
+    assert "risk ranking" in line
+    assert "ranked dispersal candidate" not in line
+    # One sentence that names the order and one that says where to start reading.
+    assert line.count(".") >= 1
