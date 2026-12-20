@@ -70,8 +70,18 @@ paragraph.
 84 wallets, 44 scam and 40 ordinary, from the training build. The frozen evaluation set in
 `app/data/ml/frozen_set.json` also reports precision at 25 of 0.92, on 284 wallets after its own
 censoring. They are separate measurements on separate samples. The frozen set's number is the one that
-moves only when the model or the data source changes, and its censored rows are the same busy
-population described above, so the same caveat applies to it for the same reason.
+moves only when the model or the data source changes, and its excluded rows carry the same caveat
+described above.
+
+**What "censored" means here, and what it does not.** A row is marked censored when its history was
+not read to the cap. Two different things produce that and the flag does not say which: the wallet had
+more transfers than the cap allowed, or the endpoint refused the read. The first is a wallet we know is
+active and cannot see; the second is a wallet we know nothing about. They bias in opposite directions,
+so a number computed with these rows excluded should say "not read to the cap" rather than "too busy to
+read", and where the reason is unknown it should say that rather than pick one. The public endpoint
+does refuse reads: on 20 December 2026 its transfer endpoint answered HTTP 500 for almost every
+address tried, including the USDT contract, while its other endpoints answered normally, so a failed
+read is a live condition and not a hypothetical.
 
 **A decoding correction, and why the numbers above did not move.** The history mapper that reads a
 second provider treated a token that did not state its decimal count as having zero decimals, and an
