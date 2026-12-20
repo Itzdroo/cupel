@@ -240,8 +240,14 @@ class UseCaseReportBuilder:
                 f"Inspect the {len(bridge_roles)} bridge candidate wallet(s) for a cross-chain exit."
             )
         if ranked_candidates:
+            # The list this counts is value order, and calling it a ranking sent
+            # a reader to the largest transfer instead of the highest-risk
+            # wallet: on the documented case those are different addresses. The
+            # pointer goes to the risk ranking, which is a different list.
             actions.append(
-                f"Start reading from the {len(ranked_candidates)} ranked dispersal candidate(s); the rule findings are the evidence, the ranking only orders them."
+                f"{len(ranked_candidates)} dispersal candidate(s) are listed in value order, largest transfer first. "
+                "Read the risk ranking first: value order and risk order answer different questions, and the wallet "
+                "to open first is the top of the risk ranking, not the top of this list."
             )
         actions.append("Export the report payload before widening the block range.")
         actions.append(
