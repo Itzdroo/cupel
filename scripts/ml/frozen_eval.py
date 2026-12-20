@@ -120,8 +120,9 @@ def main() -> None:
                 print(f"  precision@{k}: {report[key]}")
         print(f"  ROC AUC {report['roc_auc']}   average precision {report['average_precision']}")
         if report["censored_excluded"]:
-            print(f"  ({report['censored_excluded']} of {report['censored_total']} censored rows excluded: "
-                  "their history was cut at the page cap)")
+            print(f"  ({report['censored_excluded']} of {report['censored_total']} rows excluded: not read "
+                  "to the cap, which is either a wallet busier than the cap or a read the endpoint refused, "
+                  "and the flag does not say which)")
         for name in bands:
             print(f"  {name} band: {report[name + '_band_count']} wallets, "
                   f"{report[name + '_band_scam']} of them scam")
