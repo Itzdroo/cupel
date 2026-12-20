@@ -603,3 +603,51 @@ def test_the_fallback_asks_blockscout_with_its_own_endpoint(tmp_path: Path) -> N
     # was asked, so the next trace does not spend the calls again.
     assert provider.history_with_source("0xabc").source == BLOCKSCOUT_SOURCE
     assert len(seen) == 1
+
+
+def test_the_raw_rows_can_be_read_without_building_events(tmp_path: Path) -> None:
+    """A dump carries rows, so the provider has to hand them over unbuilt."""
+
+    from app.services.wallet_history import BLOCKSCOUT_SOURCE
+
+    provider = WalletHistoryProvider(
+        WalletHistoryCache(tmp_path / "history.db"),
+        budget=HistoryBudget(pages=2),
+        fetcher=lambda address, pages, base_url=None: [blockscout_row("e")],
+    )
+    result = provider.history_rows_with_source("0xabc")
+    assert result.status == "complete"
+    assert result.source == BLOCKSCOUT_SOURCE
+    assert len(result.rows) == 1
+    assert "total" in result.rows[0] and "token" in result.rows[0]
+    # Same wallet, same cache: the event path does not fetch again.
+    provider.history_with_source("0xabc")
+    assert provider.cache.count() == 1
+
+
+def test_a_transfer_without_decimals_does_not_become_zero_decimals() -> None:
+    """A missing decimal count must not multiply the amount by a trillion.
+
+    The value features sum event amounts, so one row at zero decimals is not a
+    small error: it is a different number under the same name. The ERC-20
+    default of 18 is used and the row says it leaned on the default.
+    """
+
+    from app.services.wallet_history import _alchemy_row, to_event
+
+    row = alchemy_transfer(rawContract={"value": "0xde0b6b3a7640000", "address": "0x" + "d" * 40, "decimal": None})
+    mapped = _alchemy_row(row)
+    assert mapped is not None
+    assert mapped["token"]["decimals"] == 18
+    assert mapped["token"]["decimals_assumed"] is True
+    event_row = to_event(mapped)
+    assert event_row is not None
+    assert event_row.decimals == 18
+    # One whole token, not a quintillion of them.
+    assert event_row.amount == 1.0
+
+    # A token that does say gets its own number, and is not marked.
+    stated = _alchemy_row(alchemy_transfer())
+    assert stated is not None
+    assert stated["token"]["decimals"] == 6
+    assert stated["token"]["decimals_assumed"] is False
