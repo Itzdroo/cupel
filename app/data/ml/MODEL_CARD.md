@@ -111,7 +111,10 @@ that morning are a different case, and the set itself says they were readable: a
 failed when the set was built would carry a zero history, and all 20 carry real activity with the same
 spread as the wallets that answered (median activity volume 2.01 against 1.84, active span 12.0 against
 14.8, counterparty breadth 1.61 against 1.61). Those reads had succeeded when the set was built on
-19 December, so that morning's failures were the endpoint and not the addresses.
+19 December, so that morning's failures were the endpoint and not the addresses. Re-read twice more
+over the following two hours, all 20 answered in at least two of the three rounds and 58 of 60
+attempts came back complete; the two that did not were single requests that failed while another
+request in the same round succeeded.
 
 **A decoding correction, and why the numbers above did not move.** The history mapper that reads a
 second provider treated a token that did not state its decimal count as having zero decimals, and an
