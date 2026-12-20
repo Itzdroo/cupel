@@ -73,6 +73,17 @@ censoring. They are separate measurements on separate samples. The frozen set's 
 moves only when the model or the data source changes, and its excluded rows carry the same caveat
 described above.
 
+**What was and was not verified on 20 December 2026.** Three facts, and none of them is that the
+figures above were measured end to end that day. Re-scoring the stored features reproduces 0.8796 ROC
+AUC and 0.92 at 25 exactly, so the figures are what the stored set produces. The shipped chain read
+Blockscout on 40 of 40 wallets tried and never consulted the fallback provider while Blockscout was
+answering, so Blockscout-first is the path a healthy deployment takes. And a fresh fetch cannot
+reproduce the same sample, because transfer histories move: on that 40-wallet check the same wallets
+scored 0.7578 AUC from stored features against 0.7826 from fresh rows, with 38 of the 40 answering both
+times. Forty wallets is too few to read a direction into that gap, and it should not be taken as
+evidence that fresh rows score better. Reproduction is a property of the stored features, not of the
+chain.
+
 **Three ways this measurement was flattering itself, all found after the fact.** The evaluation sample
 excluded the busiest wallets, and the excluded rows were 51 ordinary against 7 scam, so the precision it
 reported was an upper bound rather than an estimate. The read path scored a refused read as a wallet
@@ -91,6 +102,16 @@ read", and where the reason is unknown it should say that rather than pick one. 
 does refuse reads: on 20 December 2026 its transfer endpoint answered HTTP 500 for almost every
 address tried, including the USDT contract, while its other endpoints answered normally, so a failed
 read is a live condition and not a hypothetical.
+
+**Most censored rows are busy, not refused.** A re-read of every wallet in the set on the morning of
+20 December 2026 answered for 53 of its 58 censored rows and 264 of its 284 uncensored ones. So
+"censored" here mostly means the wallet had more transfers than the cap rather than that the endpoint
+refused it, and 53 of 58 is the number behind "not read to the cap". The 20 uncensored rows that failed
+that morning are a different case, and the set itself says they were readable: a row whose read had
+failed when the set was built would carry a zero history, and all 20 carry real activity with the same
+spread as the wallets that answered (median activity volume 2.01 against 1.84, active span 12.0 against
+14.8, counterparty breadth 1.61 against 1.61). Those reads had succeeded when the set was built on
+19 December, so that morning's failures were the endpoint and not the addresses.
 
 **A decoding correction, and why the numbers above did not move.** The history mapper that reads a
 second provider treated a token that did not state its decimal count as having zero decimals, and an
