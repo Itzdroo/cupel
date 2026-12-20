@@ -134,3 +134,21 @@ def test_the_recommended_action_does_not_call_the_value_list_a_ranking() -> None
     assert "ranked dispersal candidate" not in line
     # One sentence that names the order and one that says where to start reading.
     assert line.count(".") >= 1
+
+
+def test_the_first_highlight_does_not_call_the_value_list_a_ranking() -> None:
+    """The highlight sits above the value list and named it a ranking.
+
+    It said "the ranking below starts from that hop", which told a reader the
+    first row of the value list was the wallet to open first, and contradicted
+    the recommended action three lines away. The sentence is checked at the
+    source because the highlight is only inserted when the risk engine finds an
+    exit hop, which the stubbed pipeline does not produce.
+    """
+
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parents[1] / "app" / "services" / "pipeline.py").read_text()
+    assert "the value list below starts from that hop" in source
+    assert "the ranking below starts from that hop" not in source
+    assert "The risk ranking says which of those wallets to read first" in source
