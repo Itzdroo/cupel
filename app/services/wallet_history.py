@@ -330,10 +330,18 @@ def _alchemy_row(item: dict) -> dict | None:
         value = int(str(raw_value), 16)
     except ValueError:
         return None
+    # ERC-20's own default is 18 when a token does not say, and zero is not a
+    # neutral fallback: a value at zero decimals is a trillion times the real
+    # one, and the value features sum amounts, so one such row dominates a
+    # wallet's ratio. A row that leans on the default is marked, so a dump says
+    # which rows those were rather than hiding the assumption.
+    raw_decimals = contract.get("decimal")
+    assumed_decimals = raw_decimals in (None, "", "0x")
     try:
-        decimals = int(str(contract.get("decimal") or "0x0"), 16)
+        decimals = int(str(raw_decimals), 16) if not assumed_decimals else 18
     except ValueError:
-        decimals = 0
+        decimals = 18
+        assumed_decimals = True
     try:
         block_number = int(str(item.get("blockNum") or "0x0"), 16)
     except ValueError:
@@ -352,6 +360,7 @@ def _alchemy_row(item: dict) -> dict | None:
             "address_hash": contract.get("address") or "0x" + "0" * 40,
             "symbol": item.get("asset") or "UNKNOWN",
             "decimals": decimals,
+            "decimals_assumed": assumed_decimals,
         },
     }
 
@@ -498,10 +507,7 @@ class WalletHistoryProvider:
         rows = self.fetcher(address, self.budget.pages, base_url=self.bases[chain_key])
         return HistoryFetch(rows=rows, source=BLOCKSCOUT_SOURCE, status=HISTORY_COMPLETE)
 
-    def history_with_source(self, address: str, chain: str = "ethereum") -> WalletHistory:
-        if not self.supports(chain):
-            return WalletHistory(events=[], source="", status=HISTORY_DISABLED)
-        chain_key = chain.lower()
+    def _cached_fetch(self, address: str, chain_key: str) -> HistoryFetch:
         # Key the cache on the provider that was asked, not the one that
         # answered: a wallet widened through the fallback is still a wallet the
         # Alchemy path has read, and re-reading it would spend the same calls.
@@ -519,11 +525,28 @@ class WalletHistoryProvider:
                 fetched.status,
                 provider=requested,
             )
-            rows, source, status = fetched.rows, fetched.source, fetched.status
-        else:
-            rows, source, status = cached
-        events = [event for event in (to_event(row) for row in rows) if event is not None]
-        return WalletHistory(events=events, source=source, status=status)
+            return fetched
+        rows, source, status = cached
+        return HistoryFetch(rows=rows, source=source, status=status)
+
+    def history_rows_with_source(self, address: str, chain: str = "ethereum") -> HistoryFetch:
+        """The raw rows behind a read, for a dump.
+
+        A dump carries facts, not features: the rows are what the provider said,
+        and the scoring happens wherever they are read, so a change in either
+        the provider or the feature code stays visible as itself.
+        """
+
+        if not self.supports(chain):
+            return HistoryFetch(rows=[], source="", status=HISTORY_DISABLED)
+        return self._cached_fetch(address, chain.lower())
+
+    def history_with_source(self, address: str, chain: str = "ethereum") -> WalletHistory:
+        if not self.supports(chain):
+            return WalletHistory(events=[], source="", status=HISTORY_DISABLED)
+        fetched = self._cached_fetch(address, chain.lower())
+        events = [event for event in (to_event(row) for row in fetched.rows) if event is not None]
+        return WalletHistory(events=events, source=fetched.source, status=fetched.status)
 
     def history(self, address: str, chain: str = "ethereum") -> list[DecodedTransferEvent]:
         return self.history_with_source(address, chain).events
