@@ -73,6 +73,15 @@ censoring. They are separate measurements on separate samples. The frozen set's 
 moves only when the model or the data source changes, and its excluded rows carry the same caveat
 described above.
 
+**Three ways this measurement was flattering itself, all found after the fact.** The evaluation sample
+excluded the busiest wallets, and the excluded rows were 51 ordinary against 7 scam, so the precision it
+reported was an upper bound rather than an estimate. The read path scored a refused read as a wallet
+with no activity, so a wallet nobody could see was scored as a quiet one, which for a risk model is a
+false negative with a clean conscience. And a trail count on a report came from the drawing rather than
+from the data. None of the three was visible in the number itself: each was found by asking what the
+number was made of. The correction in each case was to make the ingredient visible rather than to change
+the arithmetic.
+
 **What "censored" means here, and what it does not.** A row is marked censored when its history was
 not read to the cap. Two different things produce that and the flag does not say which: the wallet had
 more transfers than the cap allowed, or the endpoint refused the read. The first is a wallet we know is
