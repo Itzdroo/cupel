@@ -81,11 +81,17 @@ class HistoryBudget:
 
 @dataclass(frozen=True)
 class HistoryFetch:
-    """What one provider returned, which provider it was, and how it ended."""
+    """What one provider returned, which provider it was, and how it ended.
+
+    ``fallback_from`` names the provider that was asked first and could not
+    answer. A history assembled after a refusal is a different claim from one
+    read straight through, and it has to say so rather than pass as normal.
+    """
 
     rows: list[dict]
     source: str = ""
     status: str = HISTORY_COMPLETE
+    fallback_from: str = ""
 
 
 @dataclass(frozen=True)
@@ -101,6 +107,7 @@ class WalletHistory:
     events: list[DecodedTransferEvent]
     source: str = ""
     status: str = HISTORY_COMPLETE
+    fallback_from: str = ""
 
 
 class WalletHistoryCache:
@@ -526,14 +533,29 @@ class WalletHistoryProvider:
         return self.alchemy_pages if self.alchemy_pages is not None else self.budget.pages
 
     def _fetch(self, address: str, chain_key: str) -> HistoryFetch:
-        if self.alchemy_ready(chain_key):
-            result = self.alchemy_fetcher(
-                address, self.alchemy_depth(), rpc_url=self.alchemy_rpc_url, timeout=self.timeout
+        """Blockscout first, and Alchemy only when Blockscout refused.
+
+        The measured numbers are Blockscout's, so on a healthy day this reads
+        exactly what every published figure was computed from and Alchemy never
+        runs. When Blockscout refuses a read, the wallet used to be scored as a
+        quiet one; now it is read somewhere else and the row says it was.
+        """
+
+        primary = self._blockscout_fetch(address, chain_key, status_if_ok=HISTORY_COMPLETE)
+        if primary.status != HISTORY_READ_ERROR or not self.alchemy_ready(chain_key):
+            return primary
+        fallback = self.alchemy_fetcher(
+            address, self.alchemy_depth(), rpc_url=self.alchemy_rpc_url, timeout=self.timeout
+        )
+        if fallback.status in (HISTORY_COMPLETE, HISTORY_PAGE_CAP):
+            return HistoryFetch(
+                rows=fallback.rows,
+                source=ALCHEMY_SOURCE,
+                status=fallback.status,
+                fallback_from=BLOCKSCOUT_SOURCE,
             )
-            if result.status in (HISTORY_COMPLETE, HISTORY_PAGE_CAP):
-                return HistoryFetch(rows=result.rows, source=ALCHEMY_SOURCE, status=result.status)
-            return self._blockscout_fetch(address, chain_key, status_if_ok=result.status)
-        return self._blockscout_fetch(address, chain_key, status_if_ok=HISTORY_COMPLETE)
+        # Neither provider answered: keep the refusal rather than an empty read.
+        return primary
 
     def _blockscout_fetch(self, address: str, chain_key: str, *, status_if_ok: str) -> HistoryFetch:
         """A Blockscout read, with its own failure kept rather than flattened."""
@@ -550,11 +572,15 @@ class WalletHistoryProvider:
         # Key the cache on the provider that was asked, not the one that
         # answered: a wallet widened through the fallback is still a wallet the
         # Alchemy path has read, and re-reading it would spend the same calls.
-        requested = ALCHEMY_SOURCE if self.alchemy_ready(chain_key) else BLOCKSCOUT_SOURCE
-        depth = self.alchemy_depth() if requested == ALCHEMY_SOURCE else self.budget.pages
+        requested = BLOCKSCOUT_SOURCE
+        depth = self.budget.pages
         cached = self.cache.get(address, chain_key, depth, requested)
         if cached is None:
             fetched = self._fetch(address, chain_key)
+            # A fallback read is cached under its own key, so the next trace
+            # after the outage re-reads the source instead of serving the
+            # stand-in for the whole TTL.
+            key = f"{requested}+fallback" if fetched.fallback_from else requested
             self.cache.put(
                 address,
                 chain_key,
@@ -562,7 +588,7 @@ class WalletHistoryProvider:
                 fetched.rows,
                 fetched.source,
                 fetched.status,
-                provider=requested,
+                provider=key,
             )
             return fetched
         rows, source, status = cached
@@ -585,8 +611,15 @@ class WalletHistoryProvider:
             return WalletHistory(events=[], source="", status=HISTORY_DISABLED)
         fetched = self._cached_fetch(address, chain.lower())
         events = [event for event in (to_event(row) for row in fetched.rows) if event is not None]
-        return WalletHistory(events=events, source=fetched.source, status=fetched.status)
+        return WalletHistory(
+            events=events,
+            source=fetched.source,
+            status=fetched.status,
+            fallback_from=fetched.fallback_from,
+        )
 
     def history(self, address: str, chain: str = "ethereum") -> list[DecodedTransferEvent]:
         return self.history_with_source(address, chain).events
 
+    def history_for(self, addresses: list[str], chain: str = "ethereum") -> dict[str, list[DecodedTransferEvent]]:
+        return {address.lower(): self.history(address, chain) for address in addresses}
