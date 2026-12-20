@@ -1,4 +1,4 @@
-"""The caveat that ships with the risk model, in one place.
+"""The claims that ship with the risk model, in one place.
 
 The caveat is the sentence a reader sees next to a ranking, so it is part of the
 model rather than a line of copy: it says what the score was fitted on, what it
@@ -8,6 +8,13 @@ retrain would quietly replace the honest text with a shorter one and nobody
 would notice until someone read the API note. Now the trainer writes this
 constant and a test checks that the shipped artifact carries it, so a rebuild
 either preserves the caveat or fails loudly.
+
+``PROVISIONAL`` is here for the same reason. The model card calls the model
+provisional: there is no false-positive measurement, and the precision figure
+sits on a sample that was missing its hardest cases. A machine-readable version
+of that word that a rebuild silently drops is a claim with an expiry date nobody
+wrote down, so the trainer writes this flag too and the same test holds the two
+together.
 """
 
 SHIPPED_CAVEAT = (
@@ -21,3 +28,5 @@ SHIPPED_CAVEAT = (
     "dropped, and the busiest wallets dropped were ordinary, so precision and the AUCs are measured on "
     "a sample missing them."
 )
+
+PROVISIONAL = True
