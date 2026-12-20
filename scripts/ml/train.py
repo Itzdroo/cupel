@@ -28,6 +28,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
+from app.services.ml.caveat import SHIPPED_CAVEAT  # noqa: E402
 from app.services.ml.features import FEATURE_LABELS, FEATURE_NAMES, FEATURE_SCHEMA_VERSION  # noqa: E402
 from scripts.ml import metrics as M  # noqa: E402
 
@@ -215,11 +216,9 @@ def main() -> None:
             f"{len(rows) - positives} ordinary externally owned wallets sampled from Ethereum blocks inside "
             "those scam wallets' own active periods, with public transfer histories read from the Blockscout API."
         ),
-        "caveat": (
-            "Score is a probability fitted on a sampled 1:1 scam-versus-ordinary class balance, not on real "
-            "case prevalence: read it as relative risk, and read the band against the model card's holdout "
-            "figures before calling a wallet high risk."
-        ),
+        # The caveat is part of the model, not a line of copy: it comes from one
+        # constant so a rebuild cannot replace it with a different one.
+        "caveat": SHIPPED_CAVEAT,
         "features": [
             {
                 "name": name,
