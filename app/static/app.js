@@ -356,6 +356,27 @@ function renderGraphBanner(payload) {
   graphBanner.append(titleRow, summary);
 }
 
+/**
+ * The model note, with the fallback-source sentence where it belongs.
+ *
+ * history_fallback_note is the payload's own sentence, rendered verbatim: the ML
+ * side owns the wording and the count, the page owns where it appears. It goes
+ * directly after the wider-history sentence, because one says these scores rest
+ * on wider history and the other says most of them rest on a different provider
+ * than the rest of the list. Apart, the first reads as if every score came from
+ * one source, which is the thing the second exists to qualify.
+ */
+function mlNoteText(ml) {
+  const note = String(ml.note || "");
+  const fallback = ml.history_fallback_note;
+  if (!fallback) return note;
+  const anchor = "were scored on their wider fetched history";
+  const at = note.indexOf(anchor);
+  const end = at === -1 ? -1 : note.indexOf(".", at);
+  if (end === -1) return note ? `${note} ${fallback}` : fallback;
+  return `${note.slice(0, end + 1)} ${fallback}${note.slice(end + 1)}`;
+}
+
 function renderMlRisk(ml) {
   const panel = document.querySelector("#ml-panel");
   const hopBox = document.querySelector("#ml-exit-hop");
@@ -403,7 +424,7 @@ function renderMlRisk(ml) {
     heading.textContent = `${total} wallet(s) received and did nothing else, so they carry no score${shown}`;
     list.append(heading, ...recipients.map(renderRecipientRow));
   }
-  note.textContent = `Ranking signal, not a probability. ${ml.note}`;
+  note.textContent = `Ranking signal, not a probability. ${mlNoteText(ml)}`;
 }
 
 function renderRecipientRow(row) {
