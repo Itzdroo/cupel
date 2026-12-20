@@ -825,3 +825,41 @@ def test_a_retried_read_is_labelled_in_the_payload() -> None:
     assert assessment.history_retry_note is not None
     assert "read on a second attempt" in assessment.history_retry_note
     assert "1 of the 1 widened" in assessment.history_retry_note
+
+
+def test_a_wallet_read_from_the_fallback_is_not_counted_as_a_retry() -> None:
+    """Two notes for one wallet would credit the retry with the fallback's work.
+
+    Seen on the live page on 20 December 2026: the primary refused every read, so
+    every wallet was retried, refused again, and then read from the second
+    provider. Both notes fired, and the retry sentence said the history was
+    complete after two asks when the retry had answered nothing.
+    """
+
+    from app.services.graph_builder import GraphConstructionFactory
+    from app.services.ml.engine import MlRiskEngine
+    from app.services.wallet_history import ALCHEMY_SOURCE, WalletHistory
+
+    class FallbackProvider(StubProvider):
+        def history_with_source(self, address: str, chain: str = "ethereum") -> WalletHistory:
+            self.asked.append(address.lower())
+            return WalletHistory(
+                events=self.extra.get(address.lower(), []),
+                source=ALCHEMY_SOURCE,
+                fallback_from=BLOCKSCOUT_SOURCE,
+                retried=1,
+            )
+
+    case = _peeling_case()
+    history = [event(LEAF, "0x" + f"{i:040x}", 1.0, 50 + i) for i in range(1, 9)]
+    assessment = MlRiskEngine().assess(
+        GraphConstructionFactory().build(case, max_depth=1),
+        case,
+        [],
+        target=VICTIM,
+        profile="defi_audit",
+        history_provider=FallbackProvider({LEAF: history}),
+    )
+
+    assert assessment.history_fallback_note is not None
+    assert assessment.history_retry_note is None
