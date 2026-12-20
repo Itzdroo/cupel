@@ -29,10 +29,14 @@ from app.models.schemas import (
 from app.services.ml.exit_hop import resolve_exit_hop
 from app.services.ml.features import build_profiles
 from app.services.ml.model import Driver, RiskModel
+from app.services.wallet_history import HISTORY_PAGE_CAP
 
 
 MODEL_PATH = APP_DIR / "data" / "ml" / "risk_model.json"
 MAX_DRIVERS = 3
+# How many fallback wallets the note names before it starts counting the rest:
+# enough to act on, short enough to read in a paragraph.
+MAX_NAMED_FALLBACKS = 5
 MAX_RANKED = 25
 # The recipient list is shown, not read in full: a depth-1 case on a busy chain
 # can have thousands of single-receipt wallets, and every one of them would
@@ -117,6 +121,10 @@ class MlRiskEngine:
         widened_events: dict[str, list[DecodedTransferEvent]] = {}
         fallbacks = 0
         retried_reads = 0
+        # address -> (provider that answered, how the read ended, retries used)
+        wallet_reads: dict[str, tuple[str, str, int]] = {}
+        fallback_addresses: set[str] = set()
+        retried_addresses: set[str] = set()
         window_only = False
         if history_provider is not None and eligible:
             if not history_provider.supports(chain):
@@ -129,6 +137,12 @@ class MlRiskEngine:
                     reader = getattr(history_provider, "history_with_source", None)
                     came_from_fallback = False
                     came_from_retry = False
+                    # A provider without history_with_source hands back events
+                    # only, so the read has no provenance to record. Empty is the
+                    # true value there, not a missing one.
+                    read_source = ""
+                    read_status = ""
+                    read_retried = 0
                     if reader is not None:
                         record = reader(address, chain)
                         extra = record.events
@@ -137,6 +151,9 @@ class MlRiskEngine:
                         # and a different story. Counting it is what lets the
                         # note below be true rather than reassuring.
                         came_from_retry = bool(int(getattr(record, "retried", 0) or 0))
+                        read_source = str(getattr(record, "source", "") or "")
+                        read_status = str(getattr(record, "status", "") or "")
+                        read_retried = int(getattr(record, "retried", 0) or 0)
                     else:
                         extra = history_provider.history(address, chain)
                     if not extra:
@@ -169,8 +186,10 @@ class MlRiskEngine:
                         profiles[address] = profile_after
                         widened += 1
                         widened_events[address] = merged
+                        wallet_reads[address] = (read_source, read_status, read_retried)
                         if came_from_fallback:
                             fallbacks += 1
+                            fallback_addresses.add(address)
                         # A retry that was refused and then answered by the
                         # fallback provider is a second-source read, not a
                         # second-attempt one: the fallback note already covers
@@ -180,6 +199,7 @@ class MlRiskEngine:
                         # read and both notes fired for the same five wallets.
                         if came_from_retry and not came_from_fallback:
                             retried_reads += 1
+                            retried_addresses.add(address)
 
         # A wallet whose whole footprint in this case is one receipt is listed
         # but not scored. Every such wallet has the same vector - one transfer,
@@ -220,13 +240,25 @@ class MlRiskEngine:
         recipients_total = len(recipients)
         recipients = recipients[:MAX_RECIPIENTS]
 
-        scored: list[tuple[float, str, str, list[Driver], int | None, list[str]]] = []
+        scored: list[
+            tuple[float, str, str, list[Driver], int | None, list[str], str | None]
+        ] = []
         for address, hops in eligible:
             if address in bare_receipts:
                 continue
             profile = profiles[address]
             score, drivers = self.model.score(profile.features)
-            scored.append((score, address, profile.display_address, drivers, hops, profile.tx_hashes))
+            scored.append(
+                (
+                    score,
+                    address,
+                    profile.display_address,
+                    drivers,
+                    hops,
+                    profile.tx_hashes,
+                    (wallet_reads.get(address) or ("", "", 0))[0] or None,
+                )
+            )
 
         scored.sort(key=lambda row: (-row[0], row[1]))
         ranking = [
@@ -248,11 +280,18 @@ class MlRiskEngine:
                     for driver in drivers[:MAX_DRIVERS]
                 ],
                 evidence_tx_hashes=tx_hashes[:5],
+                history_source=history_source,
                 explanation=_explain(drivers),
             )
-            for index, (score, address, display_address, drivers, hops, tx_hashes) in enumerate(
-                scored[:MAX_RANKED], start=1
-            )
+            for index, (
+                score,
+                address,
+                display_address,
+                drivers,
+                hops,
+                tx_hashes,
+                history_source,
+            ) in enumerate(scored[:MAX_RANKED], start=1)
         ]
 
         # A rank is a claim that one wallet is more suspicious than the next.
@@ -268,21 +307,45 @@ class MlRiskEngine:
         # The chain caveat goes above the list rather than into the note below it:
         # it says the numbers under it mean less than they look, and a reader who
         # takes the number and skips the paragraph is the one it exists for.
+        # One sentence per fact, and each names what it is about. The fallback
+        # sentence names the wallets, because "discount those rows" is advice a
+        # reader cannot follow when the rows are only counted. The retry sentence
+        # reads the status rather than the count: a retried wallet can still come
+        # back cut at the page cap, and calling that complete would be the same
+        # mistake as scoring a refused read as an empty history.
         history_fallback_note = None
         if fallbacks:
+            named = [
+                (profiles[address].display_address, wallet_reads[address][0])
+                for address in sorted(fallback_addresses)[:MAX_NAMED_FALLBACKS]
+            ]
+            named_text = ", ".join(f"{address} ({source})" for address, source in named)
+            more = len(fallback_addresses) - len(named)
+            if more > 0:
+                named_text += f" and {more} more"
             history_fallback_note = (
                 f"{fallbacks} of the {widened} widened wallet(s) were read from a second source because "
-                "the first refused the read. Their scores rest on a different provider than the rest of "
-                "the list, so treat a difference between them and their neighbours with that in mind."
+                f"the first refused: {named_text}. Their scores rest on a different provider than the "
+                "rest of the list, so treat a difference between them and their neighbours with that in "
+                "mind."
             )
 
         history_retry_note = None
         if retried_reads:
-            history_retry_note = (
-                f"{retried_reads} of the {widened} widened wallet(s) were read on a second attempt because "
-                "the first was refused. Their history is complete; the count is here so the data says it "
-                "took two asks rather than one."
+            capped = sum(
+                1 for address in retried_addresses if wallet_reads[address][1] == HISTORY_PAGE_CAP
             )
+            if capped:
+                history_retry_note = (
+                    f"{retried_reads} wallet(s) answered only on a second attempt, and {capped} of them "
+                    "were still cut at the page cap, so their history is partial and their scores rest on "
+                    "a truncated window."
+                )
+            else:
+                history_retry_note = (
+                    f"{retried_reads} wallet(s) answered only on a second attempt; their history is "
+                    "complete and their scores are on the same footing as the rest of the list."
+                )
 
         window_only_note = None
         if window_only:
