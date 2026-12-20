@@ -63,3 +63,24 @@ def test_a_missing_fallback_note_renders_nothing() -> None:
 
     # A null must produce the note unchanged: no "null", no empty sentence.
     assert "if (!fallback) return note;" in body
+
+
+def test_the_model_note_renders_the_retry_sentence() -> None:
+    """A read that took two asks is visible where the ranking is read.
+
+    Same failure mode as the fallback sentence above: a field that exists in the
+    payload and not on the page is a disclosure nobody reads. The retry sentence
+    is appended after the fallback sentence rather than replacing it, because a
+    wallet can need both and they say different things.
+    """
+
+    source = _source()
+
+    assert "ml.history_retry_note" in source, (
+        "the model note no longer reads history_retry_note, so a list assembled "
+        "from second attempts shows nothing"
+    )
+    start = source.index("function mlNoteText")
+    body = source[start : source.index("function mlNoteWithFallback", start)]
+    assert "mlNoteWithFallback(ml)" in body, "the fallback note was dropped when the retry note was added"
+    assert "retried" in body
