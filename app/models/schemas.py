@@ -337,6 +337,9 @@ class MlWalletRisk(BaseModel):
     score: float = Field(ge=0.0, le=1.0)
     band: Literal["low", "medium", "high"]
     hops_from_exit_hop: int | None = Field(default=None, ge=1)
+    # Which provider read this wallet's widened history, so a note that says
+    # some rows came from a second source can name them instead of counting them.
+    history_source: str | None = None
     drivers: list[MlRiskDriver] = Field(default_factory=list)
     evidence_tx_hashes: list[str] = Field(default_factory=list)
     explanation: str
