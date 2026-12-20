@@ -37,6 +37,7 @@ from app.services.wallet_history import (  # noqa: E402
     HistoryBudget,
     WalletHistoryCache,
     WalletHistoryProvider,
+    to_event,
 )
 from scripts.ml.frozen_eval import _auc, _average_precision  # noqa: E402
 
@@ -139,6 +140,7 @@ def main() -> int:
     newly: list[dict] = []
     statuses: Counter = Counter()
     read = 0
+    assumed_rows = 0
 
     for row in rows:
         address = str(row["address"]).lower()
@@ -152,10 +154,15 @@ def main() -> int:
             if time.monotonic() > deadline:
                 statuses["not_read"] += 1
                 continue
-            history = provider.history_with_source(address)
+            fetched = provider.history_rows_with_source(address)
             read += 1
-            status, source = history.status, history.source
-            new_features = profile_features(history.events, address)
+            status, source = fetched.status, fetched.source
+            # How many rows leaned on the ERC-20 default because the provider
+            # did not state a decimal count: a field nobody printed was a
+            # question nobody could ask.
+            assumed_rows += sum(1 for row in fetched.rows if (row.get("token") or {}).get("decimals_assumed"))
+            events = [event for event in (to_event(row) for row in fetched.rows) if event is not None]
+            new_features = profile_features(events, address)
             if read % 25 == 0:
                 print(f"{read} read, {len(newly)} newly readable so far", flush=True)
 
@@ -193,6 +200,7 @@ def main() -> int:
         "pages": args.pages,
         "dry_run": args.dry_run,
         "statuses": dict(sorted(statuses.items())),
+        "decimals_assumed_rows": assumed_rows,
         "newly_readable_censored": len(newly),
         "newly_readable_scam": sum(1 for item in newly if item["label"] == 1),
         "all_rows": {"baseline": rank_report(baseline), "candidate": rank_report(candidate)},
