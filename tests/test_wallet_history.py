@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import io
+import json
+import urllib.error
 from pathlib import Path
 
 import pytest
 
 from app.models.schemas import DecodedTransferEvent
 from app.services.wallet_history import (
+    BLOCKSCOUT_SOURCE,
     HistoryBudget,
     WalletHistoryCache,
     WalletHistoryProvider,
@@ -493,9 +497,11 @@ def test_a_cache_written_before_providers_had_a_name_still_reads(tmp_path: Path)
     cache = WalletHistoryCache(db)
     cached = cache.get("0xabc", "ethereum", 2)
     assert cached is not None
-    rows, source, status = cached
+    rows, source, status, retried = cached
     assert rows == []
     assert source == BLOCKSCOUT_SOURCE
+    # A row cached before the retry existed was read once, so zero is its count.
+    assert retried == 0
     assert status == "complete"
 
 
@@ -680,3 +686,142 @@ def test_a_fallback_read_is_labelled_in_the_payload(tmp_path: Path) -> None:
     # Nothing was widened here, because the stand-in returned no rows, so no
     # claim is made; the field exists and stays empty rather than inventing one.
     assert assessment.history_fallback_note is None
+
+
+
+def test_a_refusal_that_answers_on_the_second_ask_is_complete_and_counted(monkeypatch) -> None:
+    """One retry on a refusal: the rows arrive, and the read says it took two asks."""
+
+    import io
+
+    from app.services import wallet_history as wh
+
+    calls: list[str] = []
+
+    class Response(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def fake_urlopen(request, timeout=None):
+        calls.append(request.full_url)
+        if len(calls) == 1:
+            raise urllib.error.HTTPError(request.full_url, 500, "Server Error", {}, None)
+        return Response(json.dumps({"items": [{"id": 1}], "next_page_params": None}).encode())
+
+    monkeypatch.setattr(wh.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(wh, "FETCH_BACKOFF_SECONDS", 0)
+
+    got = wh.fetch_evm_history_status("0xabc", 1)
+
+    assert got.status == wh.HISTORY_COMPLETE
+    assert got.retried == 1
+    assert got.rows == [{"id": 1}]
+    assert len(calls) == 2
+
+
+def test_a_refusal_that_survives_the_retry_is_still_a_read_error(monkeypatch) -> None:
+    """The retry is one more ask, not a way to make a refusal disappear."""
+
+    from app.services import wallet_history as wh
+
+    calls: list[str] = []
+
+    def fake_urlopen(request, timeout=None):
+        calls.append(request.full_url)
+        raise urllib.error.HTTPError(request.full_url, 500, "Server Error", {}, None)
+
+    monkeypatch.setattr(wh.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(wh, "FETCH_BACKOFF_SECONDS", 0)
+
+    got = wh.fetch_evm_history_status("0xabc", 1)
+
+    assert got.status == wh.HISTORY_READ_ERROR
+    assert got.retried == 1
+    assert got.rows == []
+    assert len(calls) == 2
+
+
+def test_a_read_that_answers_first_time_is_asked_once(monkeypatch) -> None:
+    """No retry unless something was refused: the cost stays where it is earned."""
+
+    import io
+
+    from app.services import wallet_history as wh
+
+    calls: list[str] = []
+
+    class Response(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def fake_urlopen(request, timeout=None):
+        calls.append(request.full_url)
+        return Response(json.dumps({"items": [], "next_page_params": None}).encode())
+
+    monkeypatch.setattr(wh.urllib.request, "urlopen", fake_urlopen)
+    got = wh.fetch_evm_history_status("0xabc", 1)
+
+    assert got.status == wh.HISTORY_COMPLETE
+    assert got.retried == 0
+    assert len(calls) == 1
+
+
+def test_the_provider_keeps_the_retry_count_through_the_cache(tmp_path: Path) -> None:
+    """A cached replay of a retried read still says the read took two asks."""
+
+    from app.services.wallet_history import HISTORY_COMPLETE, HistoryFetch
+
+    provider = WalletHistoryProvider(
+        WalletHistoryCache(tmp_path / "history.db"),
+        budget=HistoryBudget(pages=1),
+        fetcher=lambda address, pages, base_url=None: HistoryFetch(
+            rows=[], source=BLOCKSCOUT_SOURCE, status=HISTORY_COMPLETE, retried=1
+        ),
+    )
+
+    first = provider.history_with_source("0xabc", "ethereum")
+    second = provider.history_with_source("0xabc", "ethereum")
+
+    assert first.retried == 1
+    assert second.retried == 1, "a cached read dropped the fact that the first ask was refused"
+
+
+def test_a_retried_read_is_labelled_in_the_payload() -> None:
+    """A ranking assembled with retries says so, in the payload and not only in a log."""
+
+    from app.services.graph_builder import GraphConstructionFactory
+    from app.services.ml.engine import MlRiskEngine
+    from app.services.wallet_history import WalletHistory
+
+    class RetriedProvider(StubProvider):
+        """Answers with a fixed history, and says its first ask was refused."""
+
+        def history_with_source(self, address: str, chain: str = "ethereum") -> WalletHistory:
+            self.asked.append(address.lower())
+            return WalletHistory(
+                events=self.extra.get(address.lower(), []),
+                source=BLOCKSCOUT_SOURCE,
+                retried=1,
+            )
+
+    case = _peeling_case()
+    history = [event(LEAF, "0x" + f"{i:040x}", 1.0, 50 + i) for i in range(1, 9)]
+    assessment = MlRiskEngine().assess(
+        GraphConstructionFactory().build(case, max_depth=1),
+        case,
+        [],
+        target=VICTIM,
+        profile="defi_audit",
+        history_provider=RetriedProvider({LEAF: history}),
+    )
+
+    assert assessment.history_fallback_note is None
+    assert assessment.history_retry_note is not None
+    assert "read on a second attempt" in assessment.history_retry_note
+    assert "1 of the 1 widened" in assessment.history_retry_note
