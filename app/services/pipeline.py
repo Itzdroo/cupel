@@ -54,12 +54,24 @@ class FlowAnalyzer:
         self.wallet_history = WalletHistoryProvider(
             WalletHistoryCache(APP_DIR.parent / "data" / "wallet_history.sqlite3"),
             budget=HistoryBudget(pages=self.settings.ml_history_pages),
-            # Alchemy only when the deployment asks for it: the RPC URL is the
-            # key it already holds, and a non-Alchemy node cannot serve history.
-            alchemy_rpc_url=(
-                self.settings.ethereum_rpc_url if self.settings.ml_history_provider == "alchemy" else None
-            ),
+            # The URL is offered to the provider whenever the app has one; the
+            # provider only uses it as a fallback, and only when the URL names
+            # Alchemy, so this cannot change the primary read. Gating it on a
+            # setting meant the fallback never fired on the deployment that
+            # needed it, which is the failure this line exists to prevent.
+            alchemy_rpc_url=self.settings.ethereum_rpc_url,
             alchemy_pages=self.settings.ml_history_alchemy_pages,
+        )
+        # Say what this deployment actually does, once, in one line. A setting
+        # that silently decided behaviour is how the fallback sat unused on the
+        # instance that needed it, and a log line would have shown it at once.
+        logger.info(
+            "history_chain primary=%s fallback=%s enabled=%s pages=%s fallback_pages=%s",
+            "blockscout",
+            "alchemy" if self.wallet_history.alchemy_ready("ethereum") else "none",
+            self.wallet_history.budget.enabled,
+            self.wallet_history.budget.pages,
+            self.wallet_history.alchemy_depth(),
         )
         self.report_builder = UseCaseReportBuilder()
         self.serializer = D3PayloadSerializer()
