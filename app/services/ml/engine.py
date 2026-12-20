@@ -116,6 +116,7 @@ class MlRiskEngine:
         # own transfers leaves the wallet exactly as bare as it was.
         widened_events: dict[str, list[DecodedTransferEvent]] = {}
         fallbacks = 0
+        retried_reads = 0
         window_only = False
         if history_provider is not None and eligible:
             if not history_provider.supports(chain):
@@ -127,10 +128,15 @@ class MlRiskEngine:
                 for address in _widening_targets(eligible, profiles, self.model, widen_limit):
                     reader = getattr(history_provider, "history_with_source", None)
                     came_from_fallback = False
+                    came_from_retry = False
                     if reader is not None:
                         record = reader(address, chain)
                         extra = record.events
                         came_from_fallback = bool(getattr(record, "fallback_from", ""))
+                        # A read that needed a second ask carries the same rows
+                        # and a different story. Counting it is what lets the
+                        # note below be true rather than reassuring.
+                        came_from_retry = bool(int(getattr(record, "retried", 0) or 0))
                     else:
                         extra = history_provider.history(address, chain)
                     if not extra:
@@ -165,6 +171,8 @@ class MlRiskEngine:
                         widened_events[address] = merged
                         if came_from_fallback:
                             fallbacks += 1
+                        if came_from_retry:
+                            retried_reads += 1
 
         # A wallet whose whole footprint in this case is one receipt is listed
         # but not scored. Every such wallet has the same vector - one transfer,
@@ -261,6 +269,14 @@ class MlRiskEngine:
                 "the list, so treat a difference between them and their neighbours with that in mind."
             )
 
+        history_retry_note = None
+        if retried_reads:
+            history_retry_note = (
+                f"{retried_reads} of the {widened} widened wallet(s) were read on a second attempt because "
+                "the first was refused. Their history is complete; the count is here so the data says it "
+                "took two asks rather than one."
+            )
+
         window_only_note = None
         if window_only:
             window_only_note = (
@@ -282,6 +298,7 @@ class MlRiskEngine:
             recipients_total=recipients_total,
             window_only_note=window_only_note,
             history_fallback_note=history_fallback_note,
+            history_retry_note=history_retry_note,
             wallets_scored=len(profiles),
             note=_note(
                 exit_hop,
