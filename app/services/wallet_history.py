@@ -56,6 +56,12 @@ MAX_ALCHEMY_PAGES = 20
 ALCHEMY_TRANSFER_CATEGORY = ("erc20",)
 FETCH_ATTEMPTS = 4
 FETCH_BACKOFF_SECONDS = 0.4
+# The public endpoint refuses in bursts rather than one request at a time, so a
+# retry that waits less than a second tends to land inside the same burst and be
+# refused with it. Measured on 20 December 2026: at 0.4s the retry rescued 7 of
+# 342 reads and left 4 wallets failing twice; the same wallets answered two
+# minutes later.
+RETRY_BACKOFF_SECONDS = 2.0
 RATE_LIMIT_CODES = frozenset({-32005, 429})
 HISTORY_COMPLETE = "complete"
 HISTORY_PAGE_CAP = "page_cap"
@@ -474,7 +480,7 @@ def fetch_evm_history_status(
                 # again rather than a fact about the wallet. The count travels
                 # with the rows, so a read that took two asks says so.
                 retried += 1
-                time.sleep(FETCH_BACKOFF_SECONDS)
+                time.sleep(RETRY_BACKOFF_SECONDS)
         if payload is None:
             return HistoryFetch(
                 rows=items, source=BLOCKSCOUT_SOURCE, status=HISTORY_READ_ERROR, retried=retried
