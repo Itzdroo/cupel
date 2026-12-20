@@ -16,8 +16,10 @@ whole address, and the total number of lines is capped.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
+import shlex
 import subprocess
 import sys
 import threading
@@ -46,6 +48,8 @@ MAX_TOKENS = 5
 CACHE_DIR = Path("/tmp/diagnostic")
 APP_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = APP_ROOT / "scripts" / "ml" / "provider_row_diff_probe.py"
+SCRIPT_ENV = "PROVIDER_DIAGNOSTIC_SCRIPT"
+ARGS_ENV = "PROVIDER_DIAGNOSTIC_ARGS"
 MAX_SCRIPT_LINES = 45
 
 
@@ -172,6 +176,46 @@ def script_flags() -> list[str]:
     return flags
 
 
+def script_path() -> Path:
+    """The script to run: the row probe unless the environment names another."""
+
+    named = os.getenv(SCRIPT_ENV, "").strip()
+    if not named:
+        return SCRIPT
+    candidate = Path(named)
+    return candidate if candidate.is_absolute() else APP_ROOT / candidate
+
+
+def script_args() -> list[str]:
+    """Explicit arguments win; otherwise the probe's own flags are built here."""
+
+    raw = os.getenv(ARGS_ENV, "").strip()
+    if raw:
+        return shlex.split(raw)
+    return script_flags()
+
+
+def _log_json_report(stdout: str) -> bool:
+    """Log a JSON report one top-level key at a time, so it fits the window."""
+
+    text = stdout.strip()
+    if not text.startswith("{"):
+        return False
+    try:
+        payload = json.loads(text)
+    except ValueError:
+        return False
+    if not isinstance(payload, dict):
+        return False
+    for key, value in payload.items():
+        logger.info(
+            "provider_diagnostic %s %s",
+            key,
+            json.dumps(value, separators=(",", ":"), sort_keys=True)[:700],
+        )
+    return True
+
+
 def run_script() -> bool:
     """Run the probe script if it is in the image, logging what it printed.
 
@@ -180,15 +224,16 @@ def run_script() -> bool:
     window holds has produced an answer nobody can read.
     """
 
-    present = SCRIPT.is_file()
+    script = script_path()
+    present = script.is_file()
     try:
-        shown = str(SCRIPT.relative_to(APP_ROOT))
+        shown = str(script.relative_to(APP_ROOT))
     except ValueError:
-        shown = SCRIPT.name
+        shown = script.name
     logger.info("provider_diagnostic script_present=%s path=%s", present, shown)
     if not present:
         return False
-    command = [sys.executable, str(SCRIPT), *script_flags()]
+    command = [sys.executable, str(script), *script_args()]
     started = time.monotonic()
     try:
         result = subprocess.run(command, capture_output=True, text=True, timeout=900)
@@ -196,10 +241,11 @@ def run_script() -> bool:
         logger.info("provider_diagnostic script=error reason=%s", type(exc).__name__)
         return True
     lines = [line.strip() for line in (result.stdout or "").splitlines() if line.strip()]
-    for line in lines[:MAX_SCRIPT_LINES]:
-        logger.info("provider_diagnostic %s", line[:300])
-    if len(lines) > MAX_SCRIPT_LINES:
-        logger.info("provider_diagnostic script_lines_capped=%s", len(lines) - MAX_SCRIPT_LINES)
+    if not _log_json_report(result.stdout or ""):
+        for line in lines[:MAX_SCRIPT_LINES]:
+            logger.info("provider_diagnostic %s", line[:300])
+        if len(lines) > MAX_SCRIPT_LINES:
+            logger.info("provider_diagnostic script_lines_capped=%s", len(lines) - MAX_SCRIPT_LINES)
     if result.returncode != 0:
         tail = [line.strip()[:300] for line in (result.stderr or "").splitlines() if line.strip()][-3:]
         for line in tail:
