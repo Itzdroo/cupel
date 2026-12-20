@@ -114,7 +114,9 @@ spread as the wallets that answered (median activity volume 2.01 against 1.84, a
 19 December, so that morning's failures were the endpoint and not the addresses. Re-read twice more
 over the following two hours, all 20 answered in at least two of the three rounds and 58 of 60
 attempts came back complete; the two that did not were single requests that failed while another
-request in the same round succeeded.
+request in the same round succeeded. Across the same 90 single-page reads, six came back HTTP 500
+while the endpoint was up and neighbouring reads were succeeding, about one in fifteen, which is
+close to the 7 per cent of the frozen set that came back read_error that morning.
 
 **A decoding correction, and why the numbers above did not move.** The history mapper that reads a
 second provider treated a token that did not state its decimal count as having zero decimals, and an
