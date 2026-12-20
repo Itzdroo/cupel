@@ -192,11 +192,6 @@ def _address_key(client: object, address: str) -> str:
     return str(address).lower()
 
 
-def _client_warnings(client: object) -> list[str]:
-    take = getattr(client, "take_warnings", None)
-    return list(take()) if callable(take) else []
-
-
 def _client_truncations(client: object) -> list[Any]:
     take = getattr(client, "take_truncations", None)
     return list(take()) if callable(take) else []
