@@ -73,6 +73,16 @@ censoring. They are separate measurements on separate samples. The frozen set's 
 moves only when the model or the data source changes, and its censored rows are the same busy
 population described above, so the same caveat applies to it for the same reason.
 
+**A decoding correction, and why the numbers above did not move.** The history mapper that reads a
+second provider treated a token that did not state its decimal count as having zero decimals, and an
+amount at zero decimals is a trillion times the real one. The value features sum amounts, so one such
+row was not a small error in a wallet's ratio, it was a different number wearing the same name. The
+mapper now takes the ERC-20 default of eighteen and marks those rows, so a dump says which rows leaned
+on the assumption rather than hiding it. This affects only rows decoded from that provider: the shipped
+path reads Blockscout, whose rows always carry decimals, so nothing published here moved. Re-scored on
+the shipped provider after the fix, the frozen set returns the same figures to four places, 0.8796 ROC
+AUC and 0.92 at 25 on the 284 uncensored rows, 0.8679 and 0.84 at 25 on all 342.
+
 Cross-validated ROC AUC on the training half while choosing features and L2: 0.944.
 Bands: **high** at score >= 0.948, **medium** at score >= 0.856.
 
