@@ -404,6 +404,38 @@ def fetch_alchemy_history(
     return HistoryFetch(rows=rows, source=ALCHEMY_SOURCE, status=status)
 
 
+def fetch_evm_history_status(
+    address: str, pages: int, *, timeout: float = 20.0, base_url: str = BLOCKSCOUT_BASE
+) -> "HistoryFetch":
+    """Blockscout rows, with a failed call visible as a failure.
+
+    The list-returning fetch treats an error and an empty history the same way,
+    and they are not the same fact: the public endpoint answers a share of
+    addresses with a 500, and a wallet that was refused is not a wallet with no
+    activity. Rows read before the failure are kept, and the status says the
+    read did not finish.
+    """
+
+    items: list[dict] = []
+    params: dict | None = {"type": "ERC-20"}
+    for _ in range(max(1, int(pages))):
+        query = "&".join(f"{key}={value}" for key, value in (params or {}).items())
+        url = f"{base_url}/addresses/{address}/token-transfers" + (f"?{query}" if query else "")
+        request = urllib.request.Request(
+            url, headers={"accept": "application/json", "user-agent": "cupel-wallet-history/1"}
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                payload = json.load(response)
+        except (OSError, ValueError):
+            return HistoryFetch(rows=items, source=BLOCKSCOUT_SOURCE, status=HISTORY_READ_ERROR)
+        items.extend(payload.get("items") or [])
+        params = payload.get("next_page_params")
+        if not params:
+            break
+    return HistoryFetch(rows=items, source=BLOCKSCOUT_SOURCE, status=HISTORY_COMPLETE)
+
+
 def to_event(item: dict) -> DecodedTransferEvent | None:
     """Blockscout transfer row to the app's event model."""
 
@@ -453,7 +485,7 @@ class WalletHistoryProvider:
         cache: WalletHistoryCache,
         *,
         budget: HistoryBudget | None = None,
-        fetcher=fetch_evm_history,
+        fetcher=fetch_evm_history_status,
         bases: dict[str, str] | None = None,
         alchemy_rpc_url: str | None = None,
         alchemy_fetcher=fetch_alchemy_history,
@@ -500,12 +532,19 @@ class WalletHistoryProvider:
             )
             if result.status in (HISTORY_COMPLETE, HISTORY_PAGE_CAP):
                 return HistoryFetch(rows=result.rows, source=ALCHEMY_SOURCE, status=result.status)
-            rows = self.fetcher(address, self.budget.pages, base_url=self.bases[chain_key])
+            return self._blockscout_fetch(address, chain_key, status_if_ok=result.status)
+        return self._blockscout_fetch(address, chain_key, status_if_ok=HISTORY_COMPLETE)
+
+    def _blockscout_fetch(self, address: str, chain_key: str, *, status_if_ok: str) -> HistoryFetch:
+        """A Blockscout read, with its own failure kept rather than flattened."""
+
+        result = self.fetcher(address, self.budget.pages, base_url=self.bases[chain_key])
+        if isinstance(result, HistoryFetch):
             # The fallback is marked by its source, and keeps Alchemy's reason
-            # so a wallet that was widened the narrow way says why.
-            return HistoryFetch(rows=rows, source=BLOCKSCOUT_SOURCE, status=result.status)
-        rows = self.fetcher(address, self.budget.pages, base_url=self.bases[chain_key])
-        return HistoryFetch(rows=rows, source=BLOCKSCOUT_SOURCE, status=HISTORY_COMPLETE)
+            # when Alchemy is what sent us here.
+            status = result.status if result.status != HISTORY_COMPLETE else status_if_ok
+            return HistoryFetch(rows=result.rows, source=BLOCKSCOUT_SOURCE, status=status)
+        return HistoryFetch(rows=result, source=BLOCKSCOUT_SOURCE, status=status_if_ok)
 
     def _cached_fetch(self, address: str, chain_key: str) -> HistoryFetch:
         # Key the cache on the provider that was asked, not the one that
