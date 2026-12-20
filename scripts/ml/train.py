@@ -28,7 +28,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from app.services.ml.caveat import SHIPPED_CAVEAT  # noqa: E402
+from app.services.ml.caveat import PROVISIONAL, SHIPPED_CAVEAT  # noqa: E402
 from app.services.ml.features import FEATURE_LABELS, FEATURE_NAMES, FEATURE_SCHEMA_VERSION  # noqa: E402
 from scripts.ml import metrics as M  # noqa: E402
 
@@ -251,6 +251,9 @@ def main() -> None:
             "built_at": datetime.now(timezone.utc).date().isoformat(),
         },
         "selection": {"features": [FEATURE_NAMES[index] for index in chosen], "cv_trace": trace},
+        # Written, not hand-added: the card calls this model provisional, and a
+        # rebuild must not drop the machine-readable half of that claim.
+        "provisional": PROVISIONAL,
     }
 
     out_dir = Path(args.out_dir)
