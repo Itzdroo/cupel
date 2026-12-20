@@ -23,7 +23,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from app.services.wallet_history import BLOCKSCOUT_BASE, fetch_alchemy_history, fetch_evm_history  # noqa: E402
+from app.services.wallet_history import (  # noqa: E402
+    ALCHEMY_PAGE_SIZE,
+    BLOCKSCOUT_BASE,
+    HISTORY_COMPLETE,
+    fetch_alchemy_history,
+    fetch_evm_history_status,
+)
 from scripts.ml.provider_row_diff import compare, summarise  # noqa: E402
 
 FROZEN = ROOT / "app" / "data" / "ml" / "frozen_set.json"
@@ -50,7 +56,7 @@ def line_for(address: str, left: dict, right: dict, assumed: int = 0) -> list[st
         worst = f" worst x{top['b_over_a']} on {str(top['token'])[:10]}"
     return [
         f"wallet ...{address[-6:]}",
-        f"  rows {diff['rows']['a']}/{diff['rows']['b']}  tokens {diff['distinct_tokens']['a']}/"
+        f"  rows at equal depth {diff['rows']['a']}/{diff['rows']['b']}  tokens {diff['distinct_tokens']['a']}/"
         f"{diff['distinct_tokens']['b']}  counterparties {diff['distinct_counterparties']['a']}/"
         f"{diff['distinct_counterparties']['b']}  zero-value {diff['zero_value_rows']['a']}/"
         f"{diff['zero_value_rows']['b']}  no-timestamp {diff['rows_without_timestamp']['a']}/"
@@ -84,7 +90,9 @@ def verdict(findings: list[dict]) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--addresses", default="", help="comma-separated; default is five scoreable frozen wallets")
-    parser.add_argument("--pages", type=int, default=2, help="pages per direction")
+    parser.add_argument(
+        "--rows", type=int, default=200, help="rows asked of each provider, so neither is asked for less"
+    )
     parser.add_argument("--timeout", type=float, default=20.0)
     args = parser.parse_args()
 
@@ -97,15 +105,29 @@ def main() -> int:
     if not addresses:
         addresses = default_addresses(DEFAULT_WALLETS)
 
+    # Equal depth, as a row budget rather than a page count: a page is 50 rows on
+    # one side and 1,000 on the other, so asking both for "two pages" asks one
+    # for a twentieth of the other and then calls the difference a finding.
+    blockscout_pages = max(1, -(-args.rows // 50))
+    alchemy_pages = max(1, -(-args.rows // ALCHEMY_PAGE_SIZE))
+
     findings: list[dict] = []
     for address in addresses:
-        try:
-            blockscout_rows = fetch_evm_history(address, args.pages, timeout=args.timeout, base_url=BLOCKSCOUT_BASE)
-        except Exception as exc:  # a diff must survive one side failing
-            print(f"wallet ...{address[-6:]} blockscout failed: {type(exc).__name__}")
+        blockscout = fetch_evm_history_status(
+            address, blockscout_pages, timeout=args.timeout, base_url=BLOCKSCOUT_BASE
+        )
+        if blockscout.status != HISTORY_COMPLETE:
+            print(f"wallet ...{address[-6:]} blockscout read failed: {blockscout.status} ({len(blockscout.rows)} rows)")
             continue
-        result = fetch_alchemy_history(address, args.pages, rpc_url=rpc_url, timeout=args.timeout)
-        alchemy_rows = result.rows
+        result = fetch_alchemy_history(address, alchemy_pages, rpc_url=rpc_url, timeout=args.timeout)
+        if result.status != HISTORY_COMPLETE:
+            print(f"wallet ...{address[-6:]} alchemy read failed: {result.status} ({len(result.rows)} rows)")
+            continue
+        # Same rows on both sides: the newest N each provider returned, where N
+        # is what the shallower side managed, so depth is out of the question.
+        depth = min(len(blockscout.rows), len(result.rows))
+        alchemy_rows = result.rows[:depth]
+        blockscout_rows = blockscout.rows[:depth]
         left, right = summarise(blockscout_rows), summarise(alchemy_rows)
         for line in line_for(address, left, right, assumed_decimals(alchemy_rows)):
             print(line)
