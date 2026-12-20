@@ -367,6 +367,13 @@ function renderGraphBanner(payload) {
  * one source, which is the thing the second exists to qualify.
  */
 function mlNoteText(ml) {
+  const withFallback = mlNoteWithFallback(ml);
+  const retried = ml.history_retry_note;
+  if (!retried) return withFallback;
+  return withFallback ? `${withFallback} ${retried}` : retried;
+}
+
+function mlNoteWithFallback(ml) {
   const note = String(ml.note || "");
   const fallback = ml.history_fallback_note;
   if (!fallback) return note;
