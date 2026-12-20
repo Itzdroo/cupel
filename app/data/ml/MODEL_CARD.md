@@ -116,8 +116,8 @@ straight through - a trader, a payment processor, a bridge user - will look like
 this model. That is a false-positive risk stated plainly, not a caveat to bury. The score ranks
 wallets for a human to look at; it does not decide anything.
 
-**Not yet done.** No external source has been used to test it (Etherscan hack tags and OFAC sanctions
-are fetched and waiting), and 40 ordinary wallets in a holdout is still a small sample.
+**Still thin.** The external test below is evidence of transfer rather than confirmation, and 40
+ordinary wallets in a holdout is a small sample.
 
 ## External validation: two sources the model never saw
 
