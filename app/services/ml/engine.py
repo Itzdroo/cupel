@@ -115,6 +115,7 @@ class MlRiskEngine:
         # whether a fetch happened at all: a fetch that returns only the case's
         # own transfers leaves the wallet exactly as bare as it was.
         widened_events: dict[str, list[DecodedTransferEvent]] = {}
+        fallbacks = 0
         window_only = False
         if history_provider is not None and eligible:
             if not history_provider.supports(chain):
@@ -124,7 +125,14 @@ class MlRiskEngine:
                 window_only = True
             else:
                 for address in _widening_targets(eligible, profiles, self.model, widen_limit):
-                    extra = history_provider.history(address, chain)
+                    reader = getattr(history_provider, "history_with_source", None)
+                    came_from_fallback = False
+                    if reader is not None:
+                        record = reader(address, chain)
+                        extra = record.events
+                        came_from_fallback = bool(getattr(record, "fallback_from", ""))
+                    else:
+                        extra = history_provider.history(address, chain)
                     if not extra:
                         # Unfetchable history leaves the wallet on its case
                         # window rather than dropping it from the ranking.
@@ -155,6 +163,8 @@ class MlRiskEngine:
                         profiles[address] = profile_after
                         widened += 1
                         widened_events[address] = merged
+                        if came_from_fallback:
+                            fallbacks += 1
 
         # A wallet whose whole footprint in this case is one receipt is listed
         # but not scored. Every such wallet has the same vector - one transfer,
@@ -243,6 +253,14 @@ class MlRiskEngine:
         # The chain caveat goes above the list rather than into the note below it:
         # it says the numbers under it mean less than they look, and a reader who
         # takes the number and skips the paragraph is the one it exists for.
+        history_fallback_note = None
+        if fallbacks:
+            history_fallback_note = (
+                f"{fallbacks} of the {widened} widened wallet(s) were read from a second source because "
+                "the first refused the read. Their scores rest on a different provider than the rest of "
+                "the list, so treat a difference between them and their neighbours with that in mind."
+            )
+
         window_only_note = None
         if window_only:
             window_only_note = (
@@ -263,6 +281,7 @@ class MlRiskEngine:
             recipients=recipients,
             recipients_total=recipients_total,
             window_only_note=window_only_note,
+            history_fallback_note=history_fallback_note,
             wallets_scored=len(profiles),
             note=_note(
                 exit_hop,
