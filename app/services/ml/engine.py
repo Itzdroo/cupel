@@ -171,7 +171,14 @@ class MlRiskEngine:
                         widened_events[address] = merged
                         if came_from_fallback:
                             fallbacks += 1
-                        if came_from_retry:
+                        # A retry that was refused and then answered by the
+                        # fallback provider is a second-source read, not a
+                        # second-attempt one: the fallback note already covers
+                        # it, and counting it here would credit the retry with
+                        # data that came from somewhere else. Seen on the live
+                        # page on 20 December, when the primary refused every
+                        # read and both notes fired for the same five wallets.
+                        if came_from_retry and not came_from_fallback:
                             retried_reads += 1
 
         # A wallet whose whole footprint in this case is one receipt is listed
