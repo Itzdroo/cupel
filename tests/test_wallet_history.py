@@ -651,3 +651,42 @@ def test_a_transfer_without_decimals_does_not_become_zero_decimals() -> None:
     assert stated is not None
     assert stated["token"]["decimals"] == 6
     assert stated["token"]["decimals_assumed"] is False
+
+
+def test_the_blockscout_read_reports_a_failure_instead_of_an_empty_history(monkeypatch) -> None:
+    """A 500 from the endpoint is not a wallet with no activity."""
+
+    import urllib.error
+
+    from app.services import wallet_history as module
+
+    def boom(request, timeout=None):
+        raise urllib.error.HTTPError(request.full_url, 500, "Internal server error", {}, None)
+
+    monkeypatch.setattr(module.urllib.request, "urlopen", boom)
+    result = module.fetch_evm_history_status("0xabc", 2)
+    assert result.status == "read_error"
+    assert result.rows == []
+    assert result.source == "blockscout:eth"
+
+
+def test_the_diff_compares_token_identity_not_token_formatting() -> None:
+    from scripts.ml.provider_row_diff import compare, summarise
+
+    checksummed = {
+        "token": {"address_hash": "0xdAC17F958D2ee523a2206206994597C13D831ec7", "decimals": "6"},
+        "total": {"value": "1"},
+        "from": {"hash": "0xAAA"},
+        "to": {"hash": "0xBBB"},
+    }
+    lowercase = {
+        "token": {"address_hash": "0xdac17f958d2ee523a2206206994597c13d831ec7", "decimals": 6},
+        "total": {"value": "1"},
+        "from": {"hash": "0xaaa"},
+        "to": {"hash": "0xbbb"},
+    }
+    diff = compare(summarise([checksummed]), summarise([lowercase]))
+    assert diff["tokens_only_in_a"] == []
+    assert diff["tokens_only_in_b"] == []
+    assert diff["decimals_seen"]["a"] == {6: 1}
+    assert diff["decimals_seen"]["b"] == {6: 1}
