@@ -199,10 +199,14 @@ def _log_json_report(stdout: str) -> bool:
     """Log a JSON report one top-level key at a time, so it fits the window."""
 
     text = stdout.strip()
-    if not text.startswith("{"):
+    # A script may print progress before its report; the report is the last
+    # block that starts at column zero with a brace.
+    start = text.find("\n{")
+    body = text if text.startswith("{") else (text[start + 1 :] if start >= 0 else "")
+    if not body:
         return False
     try:
-        payload = json.loads(text)
+        payload = json.loads(body)
     except ValueError:
         return False
     if not isinstance(payload, dict):
@@ -211,7 +215,7 @@ def _log_json_report(stdout: str) -> bool:
         logger.info(
             "provider_diagnostic %s %s",
             key,
-            json.dumps(value, separators=(",", ":"), sort_keys=True)[:700],
+            json.dumps(value, separators=(",", ":"), sort_keys=True)[:900],
         )
     return True
 
