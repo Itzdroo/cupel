@@ -254,7 +254,11 @@ class FlowAnalyzer:
             report.highlights.insert(
                 0,
                 f"Funds first left the traced wallet to {hop.address} at block {hop.block_number} "
-                f"({hop.amount:g} {hop.token_symbol}); the ranking below starts from that hop.",
+                # What sits below is the value list, in value order. Calling it
+                # a ranking told a reader the first row was the wallet to open
+                # first, which is the risk ranking's job and a different list.
+                f"({hop.amount:g} {hop.token_symbol}); the value list below starts from that hop. "
+                "The risk ranking says which of those wallets to read first.",
             )
         if self.settings.cache_enabled and request.use_cache:
             self.cache.set(request, payload, provider_fingerprint=fingerprint)
