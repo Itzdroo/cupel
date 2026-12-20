@@ -380,6 +380,9 @@ class MlRiskAssessment(BaseModel):
     # first refused the read. A ranking assembled from two sources is a
     # different claim from one read straight through, and it says so here.
     history_fallback_note: str | None = None
+    # A wallet whose first read was refused and whose second answered is
+    # complete data, and the count says how much of the list took two asks.
+    history_retry_note: str | None = None
     wallets_scored: int = Field(default=0, ge=0)
     note: str
 
