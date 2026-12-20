@@ -40,7 +40,10 @@ def summarise(rows: list[dict]) -> dict:
     no_timestamp = 0
     value_by_token: dict[str, int] = defaultdict(int)
     for row in rows:
-        token = (row.get("token") or {}).get("address_hash") or "?"
+        # One key type on both sides: the contract address, lowercased, because
+        # Blockscout returns lowercase and Alchemy returns checksummed, and a
+        # comparison of the strings is a comparison of formatting.
+        token = str((row.get("token") or {}).get("address_hash") or "?").lower()
         tokens[token] += 1
         for side in ("from", "to"):
             party = (row.get(side) or {}).get("hash")
@@ -49,7 +52,13 @@ def summarise(rows: list[dict]) -> dict:
         raw = int(str((row.get("total") or {}).get("value") or "0"))
         if raw == 0:
             zero_value += 1
-        decimals[(row.get("token") or {}).get("decimals")] += 1
+        # Decimals arrive as an int from one provider and a string from the
+        # other; a mixed type makes every cross-provider equality false.
+        raw_decimals = (row.get("token") or {}).get("decimals")
+        try:
+            decimals[int(raw_decimals)] += 1
+        except (TypeError, ValueError):
+            decimals[raw_decimals] += 1
         if not row.get("timestamp"):
             no_timestamp += 1
         value_by_token[token] += raw
