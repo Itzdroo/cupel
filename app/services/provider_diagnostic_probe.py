@@ -220,18 +220,18 @@ def run_diagnostic(provider_factory=None) -> None:
         pages = int(os.getenv(PAGES_ENV, str(DEFAULT_PAGES)))
     except ValueError:
         pages = DEFAULT_PAGES
-    if not addresses or not providers:
-        logger.info(
-            "provider_diagnostic skipped=%s",
-            "no_addresses" if not addresses else "no_providers",
-        )
-        return
     started = time.monotonic()
     if run_script():
         logger.info(
             "provider_diagnostic finished wallets=%s duration_s=%.1f source=script",
-            len(addresses),
+            len(addresses) or "script",
             time.monotonic() - started,
+        )
+        return
+    if not addresses or not providers:
+        logger.info(
+            "provider_diagnostic skipped=%s",
+            "no_addresses" if not addresses else "no_providers",
         )
         return
     logger.info(
