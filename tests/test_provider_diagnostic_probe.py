@@ -11,6 +11,15 @@ from app.services import provider_diagnostic_probe as probe
 from app.services.wallet_history import HISTORY_COMPLETE, HISTORY_PAGE_CAP
 
 
+@pytest.fixture(autouse=True)
+def no_probe_script(monkeypatch):
+    """Tests never run a real script: it would reach the network."""
+
+    monkeypatch.setattr(probe, "SCRIPT", Path("/nonexistent/provider_row_diff_probe.py"))
+    monkeypatch.delenv(probe.SCRIPT_ENV, raising=False)
+    monkeypatch.delenv(probe.ARGS_ENV, raising=False)
+
+
 def event(*, token="USDC", decimals=6, value=10, timestamp=1_700_000_000, counterparty="0xabc"):
     return DecodedTransferEvent(
         contract_address="0xtoken",
@@ -205,3 +214,56 @@ def test_a_present_script_is_run_and_its_lines_logged(monkeypatch, tmp_path, cap
     assert "provider_diagnostic script_present=True" in caplog.text
     assert "verdict=row count" in caplog.text
     assert "source=script" in caplog.text
+
+
+def test_the_script_runs_even_with_no_addresses(monkeypatch, tmp_path, caplog):
+    """The probe picks its own wallets, so no address is not a reason to skip."""
+
+    script = tmp_path / "provider_row_diff_probe.py"
+    script.write_text("print('wallet=aa11 verdict=no field differs')\n")
+    monkeypatch.setattr(probe, "SCRIPT", script)
+    monkeypatch.delenv(probe.ADDRESSES_ENV, raising=False)
+    monkeypatch.delenv(probe.ADDRESSES_FILE_ENV, raising=False)
+
+    with caplog.at_level(logging.INFO, logger=probe.__name__):
+        probe.run_diagnostic()
+
+    assert "skipped=no_addresses" not in caplog.text
+    assert "verdict=no field differs" in caplog.text
+    assert "source=script" in caplog.text
+
+
+def test_another_script_can_be_named_with_its_own_arguments(monkeypatch, tmp_path, caplog):
+    script = tmp_path / "frozen_provider_compare.py"
+    script.write_text(
+        "import json\n"
+        "print(json.dumps({'statuses': {'complete': 284}, 'all_rows': {'rows': 342}}))\n"
+    )
+    monkeypatch.setenv(probe.SCRIPT_ENV, str(script))
+    monkeypatch.setenv(probe.ARGS_ENV, "--provider alchemy --pages 2 --minutes 25")
+    monkeypatch.setenv(probe.ADDRESSES_ENV, "0x1111111111aa")
+
+    with caplog.at_level(logging.INFO, logger=probe.__name__):
+        probe.run_diagnostic()
+
+    assert "script_present=True" in caplog.text
+    assert "statuses" in caplog.text and "complete" in caplog.text
+    assert "all_rows" in caplog.text and "342" in caplog.text
+    assert "source=script" in caplog.text
+
+
+def test_a_json_report_is_logged_by_key_not_as_sixty_lines(monkeypatch, tmp_path, caplog):
+    script = tmp_path / "reporting.py"
+    script.write_text(
+        "import json\n"
+        "print(json.dumps({'same_rows': {'rows': 284, 'baseline': {'roc_auc': 0.8796}}, 'newly_readable_censored': 58}, indent=2))\n"
+    )
+    monkeypatch.setenv(probe.SCRIPT_ENV, str(script))
+
+    with caplog.at_level(logging.INFO, logger=probe.__name__):
+        probe.run_diagnostic()
+
+    report_lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("provider_diagnostic same_rows")]
+    assert len(report_lines) == 1
+    assert '"roc_auc":0.8796' in report_lines[0]
+    assert any("newly_readable_censored 58" in r.getMessage() for r in caplog.records)
