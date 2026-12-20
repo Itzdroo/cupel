@@ -204,7 +204,7 @@ belongs to Dhruv, not to a pipeline default.
   and log counts, which keeps them comparable, but a five-block case window is not a 100-transfer
   history. Before these scores are used to compare wallets across cases, the features need
   recomputing inside a short block window and the ranking re-checked there.
-- **No Cupel case has ever been used for training.** There are no solved cases yet. When there
+- **No Skelf case has ever been used for training.** There are no solved cases yet. When there
   are, they get a separate evaluation, not a silent retrain.
 
 ## Retraining
@@ -236,7 +236,7 @@ at 0.947 and the high band fires on 1.3% of ordinary wallets. The recovery is mo
 which is why this is a serving change rather than a model change: the artifact was never the problem,
 the slice it was shown was.
 
-**How the window was constructed.** There are no Cupel cases with labelled outcomes, so the window here
+**How the window was constructed.** There are no Skelf cases with labelled outcomes, so the window here
 is synthetic: the busiest contiguous slice of a wallet's own history at the chosen width. That is the
 most favourable slice a real case could show, so the five-block figure is an upper bound on deployed
 performance rather than an estimate of it. A real trace's `from_block` is chosen by the user, usually

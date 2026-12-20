@@ -1,14 +1,14 @@
-# Cupel
+# Skelf
 
-Cupel traces stolen crypto and tells an investigator where it went.
+Skelf traces stolen crypto and tells an investigator where it went.
 
-> The project was called Sentinel until 16 Dec 2026. The repository was renamed (GitHub redirects the old links) and the demo moved from `sentinel-avfp.onrender.com` to `cupel.onrender.com`.
+> The project was called Sentinel until 16 Dec 2026 and Cupel until 20 Dec 2026. The repository was renamed each time (GitHub redirects the old links), and the demo moved from `sentinel-avfp.onrender.com` to `cupel.onrender.com` and now to `skelf.onrender.com`.
 
 Give it an address and a block range. It pulls every token and NFT transfer in that window, draws the money flow, runs rule checks, ranks the wallets downstream of the theft, and writes a report that a cyber-crime cell, a lawyer or a compliance team can hand to someone else.
 
 Ethereum and TRON are both traced today. TRON is where Indian scam and laundering flow actually moves, as USDT on TRC-20, so it is traced with the same graph, the same exit hop and the same explainable ranking as Ethereum.
 
-Live demo: <https://cupel.onrender.com/> (free tier, it sleeps when idle, first load takes about a minute)
+Live demo: <https://skelf.onrender.com/> (free tier, it sleeps when idle, first load takes about a minute)
 
 ## What it does
 
@@ -22,7 +22,7 @@ The **exit hop** is the first transfer out of the traced wallet that does not la
 
 ## Who it is for
 
-Small and mid-size investigators. A state cyber-crime cell taking a crypto complaint with no tooling. A lawyer or insolvency practitioner tracing funds for a client. A compliance desk at a small exchange. They cannot buy Chainalysis, TRM or Elliptic, and most of them cannot read a raw block explorer. Cupel turns a block range into something they can act on, in plain language.
+Small and mid-size investigators. A state cyber-crime cell taking a crypto complaint with no tooling. A lawyer or insolvency practitioner tracing funds for a client. A compliance desk at a small exchange. They cannot buy Chainalysis, TRM or Elliptic, and most of them cannot read a raw block explorer. Skelf turns a block range into something they can act on, in plain language.
 
 ## What is free, what will be paid
 
@@ -100,8 +100,8 @@ The shipped model (`app/data/ml/risk_model.json`, version 0.2.0, trained 2026-12
 Python 3.10 or newer, and an RPC URL with `eth_getLogs` (an Alchemy, Infura or QuickNode endpoint).
 
 ```bash
-git clone https://github.com/Itzdroo/cupel.git
-cd cupel
+git clone https://github.com/Itzdroo/skelf.git
+cd skelf
 git checkout main                # the trunk the demo deploys from
 python -m venv .venv
 source .venv/bin/activate        # Windows: .\.venv\Scripts\Activate.ps1
@@ -165,7 +165,7 @@ A first request on TRON, which needs no RPC key at all:
 
 ## Run it on the demo
 
-<https://cupel.onrender.com/> runs `main`, deployed by Render on every push to it.
+<https://skelf.onrender.com/> runs `main`, deployed by Render on every push to it.
 
 - Free tier: the instance sleeps when nobody is using it. The first load can take a minute, and a request may time out while it wakes.
 - The demo banner on the page is not decoration: the instance is shared, analyses are not private, and stored data can be wiped.
@@ -187,7 +187,7 @@ A first request on TRON, which needs no RPC key at all:
 
 Source-available under the **Business Source License 1.1** (see [`LICENSE`](LICENSE), and [`LICENSE-SUMMARY.md`](LICENSE-SUMMARY.md) for the short version).
 
-You can read the code, run it, change it and share it. You can run it in production to work the cases you or your organisation handle, including commercial and law-enforcement work. What you cannot do is offer Cupel, or a product built mainly on it, to other people on a paid or hosted basis as an alternative to ours. That restriction ends on the change date, **2030-12-16**, when the licence converts to the Mozilla Public License 2.0.
+You can read the code, run it, change it and share it. You can run it in production to work the cases you or your organisation handle, including commercial and law-enforcement work. What you cannot do is offer Skelf, or a product built mainly on it, to other people on a paid or hosted basis as an alternative to ours. That restriction ends on the change date, **2030-12-16**, when the licence converts to the Mozilla Public License 2.0.
 
 The Business Source License is not an open source licence. It is source-available, and it becomes open source on the change date.
 

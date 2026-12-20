@@ -2015,7 +2015,7 @@ function buildReportHtml(payload) {
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <title>${escapeHtml(report.title || "Investigation Report")} - Cupel</title>
+    <title>${escapeHtml(report.title || "Investigation Report")} - Skelf</title>
     <style>
       @page { size: A4; margin: 18mm 16mm; }
       * { box-sizing: border-box; }
@@ -2067,7 +2067,7 @@ function buildReportHtml(payload) {
   </head>
   <body>
     <div class="masthead">
-      <span>Cupel - crypto flow analysis</span>
+      <span>Skelf - crypto flow analysis</span>
       <span>${escapeHtml(generated)}</span>
     </div>
     <h1>${escapeHtml(report.title || "Investigation Report")}</h1>
