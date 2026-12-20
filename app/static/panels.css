@@ -860,7 +860,23 @@ html[data-theme="editorial"] .rank-row {
   .toolbar-actions { width: 100%; justify-content: flex-start; }
 }
 
-.finding-partial { margin-top: 6px; font-size: 12px; opacity: 0.8; font-style: italic; }
+.finding-partial { margin-top: 6px; font-size: 12px; opacity: 0.9; font-style: italic; }
+
+/* The fact before the sentence. A qualified total leads with the qualification,
+ * in the accent the page already uses for one, so a reader who takes the number
+ * and stops has still been told. */
+.partial-tag {
+  display: inline-block;
+  margin-right: 7px;
+  color: var(--accent);
+  font-family: var(--font-body);
+  font-size: 9.5px;
+  font-style: normal;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  vertical-align: 1px;
+}
 
 /* The window a chain cannot cover: on the form, where the number was typed. */
 .window-note {
