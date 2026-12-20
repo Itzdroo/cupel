@@ -10,10 +10,6 @@ class AnalyzerError(Exception):
         self.details = details or {}
 
 
-class ConfigurationError(AnalyzerError):
-    status_code = 500
-
-
 class RpcConnectionError(AnalyzerError):
     status_code = 503
 
