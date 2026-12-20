@@ -590,5 +590,3 @@ class WalletHistoryProvider:
     def history(self, address: str, chain: str = "ethereum") -> list[DecodedTransferEvent]:
         return self.history_with_source(address, chain).events
 
-    def history_for(self, addresses: list[str], chain: str = "ethereum") -> dict[str, list[DecodedTransferEvent]]:
-        return {address.lower(): self.history(address, chain) for address in addresses}
