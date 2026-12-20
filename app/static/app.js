@@ -507,6 +507,19 @@ function formatDriverValue(driver) {
 }
 
 /**
+ * The partial note, with the fact first.
+ *
+ * The sentence is accurate and it names both causes, but on its own it reads as
+ * a caption under the number: italic grey, last word "partial". A reader takes
+ * "$207,545.11 routed in 1 hop" and stops. The tag puts the qualification before
+ * the sentence, in the accent the page already uses for a qualified result.
+ */
+function partialNote(note) {
+  const text = note || "Computed from partial transfer data.";
+  return `<span class="partial-tag">Partial</span>${escapeHtml(text)}`;
+}
+
+/**
  * What this trace cannot prove, in the words an investigator would use.
  *
  * Coverage, conservation and forward attribution were computed on every case and
@@ -546,12 +559,22 @@ function provenanceLines(payload) {
     } else if (seen) {
       lines.push(`All ${seen} wallets this trace saw were fetched.`);
     }
-    const truncated = coverage.truncated || [];
-    if (truncated.length) {
-      const named = truncated.slice(0, 3).map((row) => shortAddress(row.address)).join(", ");
+    // By wallet, not by record. One wallet that hits both the page budget and the
+    // row cap leaves two records, which is right as a record and wrong as a
+    // count: a person would say one wallet. The reasons stay on the records.
+    const truncatedByWallet = new Map();
+    (coverage.truncated || []).forEach((row) => {
+      const key = String(row.address || "").toLowerCase();
+      const reasons = truncatedByWallet.get(key) || { address: row.address, reasons: [] };
+      if (row.reason && !reasons.reasons.includes(row.reason)) reasons.reasons.push(row.reason);
+      truncatedByWallet.set(key, reasons);
+    });
+    if (truncatedByWallet.size) {
+      const wallets = [...truncatedByWallet.values()];
+      const named = wallets.slice(0, 3).map((row) => shortAddress(row.address)).join(", ");
       lines.push(
-        `${truncated.length} wallet(s) had their transfer list cut at the row or page budget, so their totals are partial: ` +
-          `${named}${truncated.length > 3 ? `, and ${truncated.length - 3} more.` : "."}`,
+        `${wallets.length} wallet(s) had their transfer list cut at the row or page budget, so their totals are partial: ` +
+          `${named}${wallets.length > 3 ? `, and ${wallets.length - 3} more.` : "."}`,
       );
     }
   }
@@ -717,7 +740,7 @@ function renderReport(payload) {
         <div class="candidate-info">
           <div class="candidate-addr">${formatAddress(cand.address)}</div>
           <div class="candidate-justification">${escapeHtml(cand.justification)}</div>
-          ${cand.partial ? `<div class="finding-partial">${escapeHtml(cand.partial_note || "Computed from partial transfer data.")}</div>` : ""}
+          ${cand.partial ? `<div class="finding-partial">${partialNote(cand.partial_note)}</div>` : ""}
         </div>
       `;
 
@@ -815,7 +838,10 @@ function findingItem(finding) {
   if (finding.partial) {
     const partial = document.createElement("div");
     partial.className = "finding-partial";
-    partial.textContent = finding.partial_note || "Computed from partial transfer data.";
+    // Same tag, same place, on the finding and on the value card: the page
+    // teaches one signal for "this total came from a cut list", so a reader who
+    // learns it on a finding reads it on the card without being told again.
+    partial.innerHTML = partialNote(finding.partial_note);
     item.append(partial);
   }
   return item;
