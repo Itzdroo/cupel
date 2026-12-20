@@ -92,6 +92,12 @@ class HistoryFetch:
     source: str = ""
     status: str = HISTORY_COMPLETE
     fallback_from: str = ""
+    # How many reads had to be asked for twice. The public endpoint answers a
+    # share of single requests with a 500 while it is otherwise healthy, so a
+    # wallet that came back complete on the second ask carries the same rows as
+    # one that came back first time and a different story about how they were
+    # obtained. The count is kept so the story can be told.
+    retried: int = 0
 
 
 @dataclass(frozen=True)
@@ -108,6 +114,7 @@ class WalletHistory:
     source: str = ""
     status: str = HISTORY_COMPLETE
     fallback_from: str = ""
+    retried: int = 0
 
 
 class WalletHistoryCache:
@@ -134,6 +141,7 @@ class WalletHistoryCache:
             fetched_at integer not null,
             source text not null default '',
             status text not null default '',
+            retried integer not null default 0,
             primary key (address, chain, provider, pages)
         )
         """
@@ -148,6 +156,10 @@ class WalletHistoryCache:
                 connection.execute("alter table wallet_history add column source text not null default ''")
             if "status" not in columns:
                 connection.execute("alter table wallet_history add column status text not null default ''")
+            if "retried" not in columns:
+                # A row cached before the retry existed was read once. Zero is
+                # the true count for it, not a missing value.
+                connection.execute("alter table wallet_history add column retried integer not null default 0")
             if "provider" not in columns:
                 # The provider is part of the key. Without it, flipping the
                 # provider would serve the other provider's cached history for
@@ -166,21 +178,26 @@ class WalletHistoryCache:
 
     def get(
         self, address: str, chain: str, pages: int, provider: str = BLOCKSCOUT_SOURCE
-    ) -> tuple[list[dict], str, str] | None:
-        """``(events, source, status)``, or None when nothing usable is cached."""
+    ) -> tuple[list[dict], str, str, int] | None:
+        """``(events, source, status, retried)``, or None when nothing usable is cached."""
 
         with self._connect() as connection:
             row = connection.execute(
-                "select events_json, fetched_at, source, status from wallet_history "
+                "select events_json, fetched_at, source, status, retried from wallet_history "
                 "where address = ? and chain = ? and provider = ? and pages = ?",
                 (address.lower(), chain, provider, pages),
             ).fetchone()
         if row is None:
             return None
-        events_json, fetched_at, source, status = row
+        events_json, fetched_at, source, status, retried = row
         if self.ttl_seconds and int(time.time()) - int(fetched_at) > self.ttl_seconds:
             return None
-        return json.loads(events_json), source or BLOCKSCOUT_SOURCE, status or HISTORY_COMPLETE
+        return (
+            json.loads(events_json),
+            source or BLOCKSCOUT_SOURCE,
+            status or HISTORY_COMPLETE,
+            int(retried or 0),
+        )
 
     def put(
         self,
@@ -191,12 +208,13 @@ class WalletHistoryCache:
         source: str = BLOCKSCOUT_SOURCE,
         status: str = HISTORY_COMPLETE,
         provider: str | None = None,
+        retried: int = 0,
     ) -> None:
         with self._connect() as connection:
             connection.execute(
                 "insert or replace into wallet_history "
-                "(address, chain, provider, pages, events_json, fetched_at, source, status) "
-                "values (?, ?, ?, ?, ?, ?, ?, ?)",
+                "(address, chain, provider, pages, events_json, fetched_at, source, status, retried) "
+                "values (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     address.lower(),
                     chain,
@@ -206,6 +224,7 @@ class WalletHistoryCache:
                     int(time.time()),
                     source,
                     status,
+                    int(retried),
                 ),
             )
 
@@ -425,22 +444,46 @@ def fetch_evm_history_status(
 
     items: list[dict] = []
     params: dict | None = {"type": "ERC-20"}
+    retried = 0
     for _ in range(max(1, int(pages))):
         query = "&".join(f"{key}={value}" for key, value in (params or {}).items())
         url = f"{base_url}/addresses/{address}/token-transfers" + (f"?{query}" if query else "")
-        request = urllib.request.Request(
-            url, headers={"accept": "application/json", "user-agent": "cupel-wallet-history/1"}
-        )
-        try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
-                payload = json.load(response)
-        except (OSError, ValueError):
-            return HistoryFetch(rows=items, source=BLOCKSCOUT_SOURCE, status=HISTORY_READ_ERROR)
+        payload: dict | None = None
+        for attempt in range(2):
+            request = urllib.request.Request(
+                url, headers={"accept": "application/json", "user-agent": "cupel-wallet-history/1"}
+            )
+            try:
+                with urllib.request.urlopen(request, timeout=timeout) as response:
+                    payload = json.load(response)
+                break
+            except (OSError, ValueError):
+                payload = None
+                if attempt:
+                    # Asked twice and refused twice: the read did not finish.
+                    return HistoryFetch(
+                        rows=items,
+                        source=BLOCKSCOUT_SOURCE,
+                        status=HISTORY_READ_ERROR,
+                        retried=retried,
+                    )
+                # One retry, and only on a refusal. Measured on 20 December
+                # 2026: a single-page read of this endpoint comes back 500 about
+                # one time in fifteen while the endpoint is up and neighbouring
+                # reads are succeeding, so a refusal is a coin toss worth tossing
+                # again rather than a fact about the wallet. The count travels
+                # with the rows, so a read that took two asks says so.
+                retried += 1
+                time.sleep(FETCH_BACKOFF_SECONDS)
+        if payload is None:
+            return HistoryFetch(
+                rows=items, source=BLOCKSCOUT_SOURCE, status=HISTORY_READ_ERROR, retried=retried
+            )
         items.extend(payload.get("items") or [])
         params = payload.get("next_page_params")
         if not params:
             break
-    return HistoryFetch(rows=items, source=BLOCKSCOUT_SOURCE, status=HISTORY_COMPLETE)
+    return HistoryFetch(rows=items, source=BLOCKSCOUT_SOURCE, status=HISTORY_COMPLETE, retried=retried)
 
 
 def to_event(item: dict) -> DecodedTransferEvent | None:
@@ -553,6 +596,7 @@ class WalletHistoryProvider:
                 source=ALCHEMY_SOURCE,
                 status=fallback.status,
                 fallback_from=BLOCKSCOUT_SOURCE,
+                retried=primary.retried,
             )
         # Neither provider answered: keep the refusal rather than an empty read.
         return primary
@@ -565,7 +609,9 @@ class WalletHistoryProvider:
             # The fallback is marked by its source, and keeps Alchemy's reason
             # when Alchemy is what sent us here.
             status = result.status if result.status != HISTORY_COMPLETE else status_if_ok
-            return HistoryFetch(rows=result.rows, source=BLOCKSCOUT_SOURCE, status=status)
+            return HistoryFetch(
+                rows=result.rows, source=BLOCKSCOUT_SOURCE, status=status, retried=result.retried
+            )
         return HistoryFetch(rows=result, source=BLOCKSCOUT_SOURCE, status=status_if_ok)
 
     def _cached_fetch(self, address: str, chain_key: str) -> HistoryFetch:
@@ -589,10 +635,11 @@ class WalletHistoryProvider:
                 fetched.source,
                 fetched.status,
                 provider=key,
+                retried=fetched.retried,
             )
             return fetched
-        rows, source, status = cached
-        return HistoryFetch(rows=rows, source=source, status=status)
+        rows, source, status, retried = cached
+        return HistoryFetch(rows=rows, source=source, status=status, retried=retried)
 
     def history_rows_with_source(self, address: str, chain: str = "ethereum") -> HistoryFetch:
         """The raw rows behind a read, for a dump.
@@ -616,6 +663,7 @@ class WalletHistoryProvider:
             source=fetched.source,
             status=fetched.status,
             fallback_from=fetched.fallback_from,
+            retried=fetched.retried,
         )
 
     def history(self, address: str, chain: str = "ethereum") -> list[DecodedTransferEvent]:
