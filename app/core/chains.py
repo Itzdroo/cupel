@@ -143,10 +143,6 @@ def window_blocks_for(chain_key: str, seconds: float) -> tuple[int, bool]:
     return blocks_for_window(chain_key, seconds), raw > MAX_WINDOW_BLOCKS
 
 
-def chain_family(chain_key: str) -> str:
-    return get_chain_config(chain_key).family
-
-
 def resolve_rpc_url(chain_key: str, environ: dict[str, str] | None = None) -> str:
     config = get_chain_config(chain_key)
     env = os.environ if environ is None else environ
