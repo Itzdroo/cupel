@@ -18,15 +18,15 @@ together.
 """
 
 SHIPPED_CAVEAT = (
-    "Fitted on 147 scam wallets against 135 ordinary wallets whose activity spread was matched to "
-    "theirs, so the score is not a restatement of how busy a wallet is. It has been tested against "
-    "two sources it never saw (Etherscan hack-alert tags, the OFAC sanctions list) and puts those "
-    "wallets in its high band about eleven and nine times as often as ordinary wallets, though less "
-    "often than its own scam class: evidence of transfer rather than confirmation. Ordinary wallets "
-    "that move value straight through can score like scam wallets. Read it as a triage ranking, not a "
-    "probability. The evaluation numbers are upper bounds: wallets busier than the fetch page cap were "
-    "dropped, and the busiest wallets dropped were ordinary, so precision and the AUCs are measured on "
-    "a sample missing them."
+    "Fitted on 147 scam wallets against 135 ordinary wallets whose activity spread was matched to theirs, "
+    "so the score is not a restatement of how busy a wallet is. It has been tested against two sources it "
+    "never saw (Etherscan hack-alert tags, the OFAC sanctions list, both Ethereum address lists) and puts "
+    "those wallets in its high band about eleven and nine times as often as ordinary wallets, though less "
+    "often than its own scam class: evidence that the behaviour carries to Ethereum wallets it has not "
+    "seen, rather than confirmation. Ordinary wallets that move value straight through can score like "
+    "scam wallets. Read it as a triage ranking, not a probability. The evaluation numbers are upper "
+    "bounds: wallets busier than the fetch page cap were dropped, and the busiest wallets dropped were "
+    "ordinary, so precision and the AUCs are measured on a sample missing them."
 )
 
 PROVISIONAL = True
