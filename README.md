@@ -91,7 +91,7 @@ The shipped model (`app/data/ml/risk_model.json`, version 0.2.0, trained 2026-12
 
 - Trained on 147 wallets from the public ScamSniffer scam and phishing blacklist against 135 ordinary wallets whose activity spread was matched to theirs, rebuilt from public Blockscout transfer history.
 - Held-out ROC AUC 0.872, PR AUC 0.904, on 84 held-out Ethereum wallets; both are upper bounds, because the busiest wallets were dropped when their history ran past the fetch page cap and the ones dropped were mostly ordinary. Full metrics and the limits in [`app/data/ml/MODEL_CARD.md`](app/data/ml/MODEL_CARD.md).
-- It has been tested against two sources it never saw (Etherscan hack-alert tags, the OFAC sanctions list) and puts those wallets in its high band about eleven and nine times as often as ordinary wallets, though less often than its own scam class: evidence of transfer rather than confirmation.
+- It has been tested against two sources it never saw (Etherscan hack-alert tags, the OFAC sanctions list, both Ethereum address lists) and puts those wallets in its high band about eleven and nine times as often as ordinary wallets, though less often than its own scam class: evidence that the behaviour carries to Ethereum wallets it has not seen, rather than confirmation.
 - It will flag a legitimate wallet that moves value straight through, such as a trader or a bridge user, as suspicious. The sample is small and the negative class is assumed benign, not verified.
 - The caveat text ships inside the model artifact, so the API note and the on-screen note always belong to the model that is actually loaded.
 
