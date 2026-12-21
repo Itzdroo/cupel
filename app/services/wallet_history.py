@@ -24,6 +24,7 @@ import json
 import sqlite3
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -54,6 +55,17 @@ ALCHEMY_MAX_PAGE_SIZE = 1000
 # wants is a different number per provider and the ceiling has to allow it.
 MAX_ALCHEMY_PAGES = 20
 ALCHEMY_TRANSFER_CATEGORY = ("erc20",)
+# Etherscan is the second keyed source. A free key reads the same ERC-20
+# transfers through its account API, so a refusal from both the public endpoint
+# and Alchemy no longer ends the read. Its page is 100 rows, so its depth is its
+# own number the way Alchemy's is, and the v2 endpoint carries the chain id in
+# the query rather than in the host.
+ETHERSCAN_SOURCE = "etherscan:eth"
+ETHERSCAN_CHAIN_IDS: dict[str, int] = {"ethereum": 1}
+ETHERSCAN_HISTORY_BASE = "https://api.etherscan.io/v2/api"
+ETHERSCAN_PAGE_SIZE = 100
+ETHERSCAN_MAX_PAGE_SIZE = 100
+MAX_ETHERSCAN_PAGES = 40
 FETCH_ATTEMPTS = 4
 FETCH_BACKOFF_SECONDS = 0.4
 # The public endpoint refuses in bursts rather than one request at a time, so a
@@ -436,6 +448,157 @@ def fetch_alchemy_history(
     return HistoryFetch(rows=rows, source=ALCHEMY_SOURCE, status=status)
 
 
+def _etherscan_row(item: dict) -> dict | None:
+    """An Etherscan ``tokentx`` row in the shape the rest of this module reads.
+
+    Etherscan returns the same transfer fields as the other two providers under
+    different names, so the mapping is the whole job: a row that cannot be read
+    as a transfer is dropped rather than guessed at, and a row that leans on the
+    18-decimal default is marked, exactly as the Alchemy rows are.
+    """
+
+    sender = item.get("from")
+    recipient = item.get("to")
+    raw_value = item.get("value")
+    if not (sender and recipient and raw_value not in (None, "")):
+        return None
+    try:
+        value = int(str(raw_value))
+    except ValueError:
+        return None
+    raw_decimals = item.get("tokenDecimal")
+    assumed_decimals = raw_decimals in (None, "")
+    try:
+        decimals = 18 if assumed_decimals else int(str(raw_decimals))
+    except ValueError:
+        decimals = 18
+        assumed_decimals = True
+    try:
+        block_number = int(str(item.get("blockNumber") or "0"))
+    except ValueError:
+        block_number = 0
+    try:
+        stamp = int(str(item.get("timeStamp") or "0"))
+    except ValueError:
+        stamp = 0
+    tx_hash = str(item.get("hash") or "")
+    raw_index = item.get("logIndex")
+    try:
+        log_index = None if raw_index in (None, "") else int(str(raw_index))
+    except ValueError:
+        log_index = None
+    if log_index is None:
+        from app.services.tron_client import stable_log_index
+
+        log_index = stable_log_index(tx_hash, sender, recipient, value)
+    timestamp = (
+        datetime.fromtimestamp(stamp, tz=timezone.utc).isoformat().replace("+00:00", "Z") if stamp else ""
+    )
+    return {
+        "block_number": block_number,
+        "log_index": log_index,
+        "timestamp": timestamp,
+        "transaction_hash": tx_hash,
+        "from": {"hash": sender},
+        "to": {"hash": recipient},
+        "total": {"value": str(value)},
+        "token": {
+            "address_hash": str(item.get("contractAddress") or "0x" + "0" * 40),
+            "symbol": str(item.get("tokenSymbol") or "UNKNOWN"),
+            "decimals": decimals,
+            "decimals_assumed": assumed_decimals,
+        },
+    }
+
+
+def _etherscan_page(params: dict[str, str], *, base_url: str, timeout: float) -> tuple[list[dict], str]:
+    """One page of ``tokentx``, or the reason the page could not be read."""
+
+    url = f"{base_url}?{urllib.parse.urlencode(params)}"
+    payload: dict | None = None
+    for attempt in range(2):
+        request = urllib.request.Request(
+            url, headers={"accept": "application/json", "user-agent": "skelf-wallet-history/1"}
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                payload = json.load(response)
+            break
+        except urllib.error.HTTPError as exc:
+            if exc.code == 429 and not attempt:
+                time.sleep(RETRY_BACKOFF_SECONDS)
+                continue
+            return [], HISTORY_RATE_LIMITED if exc.code == 429 else HISTORY_READ_ERROR
+        except (OSError, ValueError):
+            if not attempt:
+                time.sleep(RETRY_BACKOFF_SECONDS)
+                continue
+            return [], HISTORY_READ_ERROR
+    if payload is None:
+        return [], HISTORY_READ_ERROR
+    status = str(payload.get("status", ""))
+    message = str(payload.get("message", ""))
+    result = payload.get("result")
+    if status == "1" and isinstance(result, list):
+        return result, HISTORY_COMPLETE
+    combined = f"{message} {result}".lower()
+    if status == "0" and ("no transactions found" in combined or "no records found" in combined):
+        # An address with no ERC-20 transfers is a read that finished, not one
+        # that failed: the two used to be the same value here and they are not
+        # the same fact.
+        return [], HISTORY_COMPLETE
+    if "rate limit" in combined or "too many" in combined:
+        return [], HISTORY_RATE_LIMITED
+    return [], HISTORY_READ_ERROR
+
+
+def fetch_etherscan_history(
+    address: str,
+    pages: int,
+    *,
+    api_key: str | None,
+    base_url: str = ETHERSCAN_HISTORY_BASE,
+    chain_id: int = 1,
+    timeout: float = 20.0,
+    page_size: int = ETHERSCAN_PAGE_SIZE,
+) -> HistoryFetch:
+    """ERC-20 transfers for one address through Etherscan, in Blockscout's row shape.
+
+    A page holds 100 rows, so the depth a deployment wants is its own number and
+    not Blockscout's. A page that cannot be read ends the read rather than
+    returning the rows collected so far: half a wallet scored as a whole one is
+    the failure this module exists to avoid, so a partial read reports its
+    failure and the caller keeps the first provider's refusal.
+    """
+
+    if not api_key:
+        return HistoryFetch(rows=[], source=ETHERSCAN_SOURCE, status=HISTORY_DISABLED)
+    size = max(1, min(int(page_size), ETHERSCAN_MAX_PAGE_SIZE))
+    depth = max(1, int(pages))
+    rows: list[dict] = []
+    for page in range(1, depth + 1):
+        items, page_status = _etherscan_page(
+            {
+                "chainid": str(chain_id),
+                "module": "account",
+                "action": "tokentx",
+                "address": address,
+                "page": str(page),
+                "offset": str(size),
+                "sort": "desc",
+                "apikey": api_key,
+            },
+            base_url=base_url,
+            timeout=timeout,
+        )
+        if page_status != HISTORY_COMPLETE:
+            return HistoryFetch(rows=[], source=ETHERSCAN_SOURCE, status=page_status)
+        rows.extend(row for row in (_etherscan_row(item) for item in items) if row is not None)
+        if len(items) < size:
+            return HistoryFetch(rows=rows, source=ETHERSCAN_SOURCE, status=HISTORY_COMPLETE)
+    return HistoryFetch(rows=rows, source=ETHERSCAN_SOURCE, status=HISTORY_PAGE_CAP)
+
+
 def fetch_evm_history_status(
     address: str, pages: int, *, timeout: float = 20.0, base_url: str = BLOCKSCOUT_BASE
 ) -> "HistoryFetch":
@@ -526,14 +689,16 @@ def to_event(item: dict) -> DecodedTransferEvent | None:
 
 
 class WalletHistoryProvider:
-    """Cache in front of the history fetch, with Alchemy ahead of Blockscout.
+    """Cache in front of the history fetch: Blockscout, then Alchemy, then Etherscan.
 
     Alchemy is tried first for a chain it can serve, because it pages 1,000
     transfers at a time against Blockscout's 50 and one page therefore covers
     wallets the public endpoint cannot page at all. A wallet Alchemy cannot
-    read - rate-limited, failed, or no key in the environment - falls back to
-    Blockscout and is marked with that source rather than censored, so the case
-    still scores the wallet and the set says where each row came from.
+    read - rate-limited, failed, or no key in the environment - falls through to
+    Etherscan when this deployment holds a key for it, and only a wallet that
+    every configured source refused is marked with the first source's refusal.
+    A wallet read from a stand-in carries that source, so the case still scores
+    the wallet and the set says where each row came from.
     """
 
     def __init__(
@@ -546,6 +711,11 @@ class WalletHistoryProvider:
         alchemy_rpc_url: str | None = None,
         alchemy_fetcher=fetch_alchemy_history,
         alchemy_pages: int | None = None,
+        etherscan_api_key: str | None = None,
+        etherscan_base_url: str = ETHERSCAN_HISTORY_BASE,
+        etherscan_fetcher=fetch_etherscan_history,
+        etherscan_pages: int | None = None,
+        etherscan_chain_id: int = 1,
         timeout: float = 20.0,
     ) -> None:
         self.cache = cache
@@ -554,6 +724,10 @@ class WalletHistoryProvider:
         self.bases = dict(bases if bases is not None else BLOCKSCOUT_BASES)
         self.alchemy_rpc_url = alchemy_rpc_url
         self.alchemy_fetcher = alchemy_fetcher
+        self.etherscan_api_key = etherscan_api_key
+        self.etherscan_base_url = etherscan_base_url
+        self.etherscan_fetcher = etherscan_fetcher
+        self.etherscan_chain_id = etherscan_chain_id
         self.timeout = timeout
         # Alchemy's depth is its own number: a page there is 1,000 transfers
         # against Blockscout's 50, so the depth Blockscout needs to reach a
@@ -561,6 +735,12 @@ class WalletHistoryProvider:
         if alchemy_pages is not None and not 1 <= alchemy_pages <= MAX_ALCHEMY_PAGES:
             raise ValueError(f"alchemy pages must be between 1 and {MAX_ALCHEMY_PAGES}, got {alchemy_pages}")
         self.alchemy_pages = alchemy_pages
+        # Etherscan's page is 100 rows, so its depth is its own number too.
+        if etherscan_pages is not None and not 1 <= etherscan_pages <= MAX_ETHERSCAN_PAGES:
+            raise ValueError(
+                f"etherscan pages must be between 1 and {MAX_ETHERSCAN_PAGES}, got {etherscan_pages}"
+            )
+        self.etherscan_pages = etherscan_pages
 
     def supports(self, chain: str) -> bool:
         """Whether this deployment can read history for a chain at all."""
@@ -581,30 +761,65 @@ class WalletHistoryProvider:
 
         return self.alchemy_pages if self.alchemy_pages is not None else self.budget.pages
 
+    def etherscan_ready(self, chain: str) -> bool:
+        """Whether Etherscan can serve this chain's history here.
+
+        It needs a key: the API answers an unkeyed read with a rate-limit error,
+        so a deployment without one is not a deployment that can ask it.
+        """
+
+        return chain.lower() in ETHERSCAN_CHAIN_IDS and bool(self.etherscan_api_key)
+
+    def etherscan_depth(self) -> int:
+        """Pages per wallet when Etherscan is the one being asked."""
+
+        return self.etherscan_pages if self.etherscan_pages is not None else self.budget.pages
+
     def _fetch(self, address: str, chain_key: str) -> HistoryFetch:
-        """Blockscout first, and Alchemy only when Blockscout refused.
+        """Blockscout first, then Alchemy, then Etherscan.
 
         The measured numbers are Blockscout's, so on a healthy day this reads
-        exactly what every published figure was computed from and Alchemy never
-        runs. When Blockscout refuses a read, the wallet used to be scored as a
-        quiet one; now it is read somewhere else and the row says it was.
+        exactly what every published figure was computed from and neither
+        fallback runs. When Blockscout refuses a read, the wallet used to be
+        scored as a quiet one; now it is read somewhere else and the row says
+        it was, and a refusal from both keyed sources is still a refusal rather
+        than an empty wallet.
         """
 
         primary = self._blockscout_fetch(address, chain_key, status_if_ok=HISTORY_COMPLETE)
-        if primary.status != HISTORY_READ_ERROR or not self.alchemy_ready(chain_key):
+        if primary.status != HISTORY_READ_ERROR:
             return primary
-        fallback = self.alchemy_fetcher(
-            address, self.alchemy_depth(), rpc_url=self.alchemy_rpc_url, timeout=self.timeout
-        )
-        if fallback.status in (HISTORY_COMPLETE, HISTORY_PAGE_CAP):
-            return HistoryFetch(
-                rows=fallback.rows,
-                source=ALCHEMY_SOURCE,
-                status=fallback.status,
-                fallback_from=BLOCKSCOUT_SOURCE,
-                retried=primary.retried,
+        if self.alchemy_ready(chain_key):
+            fallback = self.alchemy_fetcher(
+                address, self.alchemy_depth(), rpc_url=self.alchemy_rpc_url, timeout=self.timeout
             )
-        # Neither provider answered: keep the refusal rather than an empty read.
+            if fallback.status in (HISTORY_COMPLETE, HISTORY_PAGE_CAP):
+                return HistoryFetch(
+                    rows=fallback.rows,
+                    source=ALCHEMY_SOURCE,
+                    status=fallback.status,
+                    fallback_from=BLOCKSCOUT_SOURCE,
+                    retried=primary.retried,
+                )
+        if self.etherscan_ready(chain_key):
+            second = self.etherscan_fetcher(
+                address,
+                self.etherscan_depth(),
+                api_key=self.etherscan_api_key,
+                base_url=self.etherscan_base_url,
+                chain_id=self.etherscan_chain_id,
+                timeout=self.timeout,
+            )
+            if second.status in (HISTORY_COMPLETE, HISTORY_PAGE_CAP):
+                return HistoryFetch(
+                    rows=second.rows,
+                    source=ETHERSCAN_SOURCE,
+                    status=second.status,
+                    fallback_from=BLOCKSCOUT_SOURCE,
+                    retried=primary.retried,
+                )
+        # Every configured source refused: keep the first refusal rather than an
+        # empty read, so the case says the wallet was not read.
         return primary
 
     def _blockscout_fetch(self, address: str, chain_key: str, *, status_if_ok: str) -> HistoryFetch:
@@ -631,8 +846,10 @@ class WalletHistoryProvider:
             fetched = self._fetch(address, chain_key)
             # A fallback read is cached under its own key, so the next trace
             # after the outage re-reads the source instead of serving the
-            # stand-in for the whole TTL.
-            key = f"{requested}+fallback" if fetched.fallback_from else requested
+            # stand-in for the whole TTL. The key names the source that answered:
+            # two stand-ins are not interchangeable, and a wallet read through
+            # Etherscan must not be served back as an Alchemy read.
+            key = f"{requested}+fallback:{fetched.source}" if fetched.fallback_from else requested
             self.cache.put(
                 address,
                 chain_key,
