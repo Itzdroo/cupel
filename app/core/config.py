@@ -81,6 +81,15 @@ class Settings(BaseModel):
     # same twenty biggest wallets censored, so it costs five times the worst case
     # for four wallets. The tail needs a different design, not a bigger number.
     ml_history_alchemy_pages: int = Field(default=2, ge=1, le=20)
+    # A second keyed source, asked only when the public endpoint and Alchemy both
+    # refuse a wallet's read. Free-tier Etherscan allows 5 calls a second and
+    # 100,000 a day, which is enough for the fallback path and not enough to be
+    # the primary one. A page is 100 rows, so the depth is its own number again.
+    # The ABI path keeps its own ETHERSCAN_API_KEY: this key is for history, so
+    # turning it on cannot change how contracts are decoded.
+    etherscan_history_api_key: str | None = None
+    etherscan_history_base_url: str = Field(default="https://api.etherscan.io/v2/api")
+    etherscan_history_pages: int = Field(default=2, ge=1, le=40)
     analytics_salt: str = Field(default="sentinel-demo-analytics")
 
     @classmethod
@@ -121,5 +130,8 @@ class Settings(BaseModel):
             ml_history_wallets=int(os.getenv("ML_HISTORY_WALLETS", "25")),
             ml_history_provider=os.getenv("ML_HISTORY_PROVIDER", "blockscout").lower(),
             ml_history_alchemy_pages=int(os.getenv("ML_HISTORY_ALCHEMY_PAGES", "2")),
+            etherscan_history_api_key=os.getenv("ETHERSCAN_HISTORY_API_KEY") or None,
+            etherscan_history_base_url=os.getenv("ETHERSCAN_HISTORY_BASE_URL", "https://api.etherscan.io/v2/api"),
+            etherscan_history_pages=int(os.getenv("ETHERSCAN_HISTORY_PAGES", "2")),
             analytics_salt=os.getenv("ANALYTICS_SALT", "sentinel-demo-analytics"),
         )

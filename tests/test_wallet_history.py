@@ -390,7 +390,7 @@ def test_a_wallet_blockscout_refuses_is_read_from_alchemy_and_says_so(tmp_path: 
     # The stand-in is not cached as if it were the source: the next trace after
     # the outage asks Blockscout again rather than serving the fallback all day.
     assert provider.cache.get("0xabc", "ethereum", 2, BLOCKSCOUT_SOURCE) is None
-    assert provider.cache.get("0xabc", "ethereum", 2, f"{BLOCKSCOUT_SOURCE}+fallback") is not None
+    assert provider.cache.get("0xabc", "ethereum", 2, f"{BLOCKSCOUT_SOURCE}+fallback:{ALCHEMY_SOURCE}") is not None
 
 
 def test_both_providers_refusing_keeps_the_refusal(tmp_path: Path) -> None:

@@ -61,17 +61,25 @@ class FlowAnalyzer:
             # needed it, which is the failure this line exists to prevent.
             alchemy_rpc_url=self.settings.ethereum_rpc_url,
             alchemy_pages=self.settings.ml_history_alchemy_pages,
+            # Etherscan is the second keyed source and only ever a stand-in: it
+            # is asked after the public endpoint and Alchemy have both refused,
+            # so a deployment with no key reads exactly what it read before.
+            etherscan_api_key=self.settings.etherscan_history_api_key,
+            etherscan_base_url=self.settings.etherscan_history_base_url,
+            etherscan_pages=self.settings.etherscan_history_pages,
         )
         # Say what this deployment actually does, once, in one line. A setting
         # that silently decided behaviour is how the fallback sat unused on the
         # instance that needed it, and a log line would have shown it at once.
         logger.info(
-            "history_chain primary=%s fallback=%s enabled=%s pages=%s fallback_pages=%s",
+            "history_chain primary=%s fallback=%s fallback2=%s enabled=%s pages=%s fallback_pages=%s fallback2_pages=%s",
             "blockscout",
             "alchemy" if self.wallet_history.alchemy_ready("ethereum") else "none",
+            "etherscan" if self.wallet_history.etherscan_ready("ethereum") else "none",
             self.wallet_history.budget.enabled,
             self.wallet_history.budget.pages,
             self.wallet_history.alchemy_depth(),
+            self.wallet_history.etherscan_depth(),
         )
         self.report_builder = UseCaseReportBuilder()
         self.serializer = D3PayloadSerializer()
