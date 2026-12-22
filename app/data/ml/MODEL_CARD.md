@@ -48,7 +48,7 @@ token holder lists, away from the exchange-heavy top of each list, and any histo
 the page cap is dropped from **both** classes. That gives 147 scam wallets and 162 ordinary wallets,
 matched down to 135 so their activity spread matches the scam class.
 
-| Metric | Holdout (84 wallets: 44 scam, 40 ordinary) |
+| Metric | Holdout, Ethereum (84 wallets: 44 scam, 40 ordinary) |
 | --- | --- |
 | ROC AUC | 0.872 |
 | PR AUC | 0.904 |
@@ -146,8 +146,8 @@ straight through - a trader, a payment processor, a bridge user - will look like
 this model. That is a false-positive risk stated plainly, not a caveat to bury. The score ranks
 wallets for a human to look at; it does not decide anything.
 
-**Still thin.** The external test below is evidence of transfer rather than confirmation, and 40
-ordinary wallets in a holdout is a small sample.
+**Still thin.** The external test below is evidence that the behaviour carries to Ethereum wallets the
+model has not seen, rather than confirmation, and 40 ordinary wallets in a holdout is a small sample.
 
 ## External validation: two sources the model never saw
 
