@@ -136,19 +136,32 @@ def test_the_recommended_action_does_not_call_the_value_list_a_ranking() -> None
     assert line.count(".") >= 1
 
 
-def test_the_first_highlight_does_not_call_the_value_list_a_ranking() -> None:
-    """The highlight sits above the value list and named it a ranking.
+def test_the_first_highlight_says_where_each_list_starts() -> None:
+    """The highlight sits above the value list and used to say it started at the hop.
 
-    It said "the ranking below starts from that hop", which told a reader the
-    first row of the value list was the wallet to open first, and contradicted
-    the recommended action three lines away. The sentence is checked at the
-    source because the highlight is only inserted when the risk engine finds an
-    exit hop, which the stubbed pipeline does not produce.
+    It read "the value list below starts from that hop", which claimed a
+    correspondence between two lists that start in different places: the value
+    list measures hops from the traced wallet, the risk ranking scores what the
+    model scores. On the documented TRON case they share one address and the
+    exit hop is not in the value list at all, so the sentence is built by its
+    own function and checked as a string.
     """
 
-    from pathlib import Path
+    from types import SimpleNamespace
 
-    source = (Path(__file__).resolve().parents[1] / "app" / "services" / "pipeline.py").read_text()
-    assert "the value list below starts from that hop" in source
-    assert "the ranking below starts from that hop" not in source
-    assert "The risk ranking says which of those wallets to read first" in source
+    from app.services.pipeline import exit_hop_highlight
+
+    hop = SimpleNamespace(
+        address="TQwTswa4rQ4noJQtEdxCrZAAxKHFvBw5Bi",
+        block_number=88681929,
+        amount=150.0,
+        token_symbol="USDT",
+    )
+    line = exit_hop_highlight(hop)
+    assert line.startswith(
+        "Funds first left the traced wallet to TQwTswa4rQ4noJQtEdxCrZAAxKHFvBw5Bi at block 88681929 (150 USDT)."
+    )
+    assert "with hops counted from the traced wallet" in line
+    assert "it is not the same list as the risk ranking" in line
+    assert "the value list below starts from that hop" not in line
+    assert "which of those wallets to read first" not in line
