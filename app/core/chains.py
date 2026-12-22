@@ -30,6 +30,10 @@ class ChainConfig:
     block_seconds: float = 12.0
     # Tighter than the per-deployment cap where a provider charges per block.
     block_range_cap: int | None = None
+    # A second endpoint from a different company, read only when the primary
+    # refuses a call. None means this chain has no backup, which is every chain
+    # until a deployment sets the variable.
+    fallback_rpc_env_var: str | None = None
 
 
 CHAIN_REGISTRY: dict[str, ChainConfig] = {
@@ -41,6 +45,9 @@ CHAIN_REGISTRY: dict[str, ChainConfig] = {
         default_rpc_url="http://localhost:8545",
         explorer_api_url="https://api.etherscan.io/api",
         native_symbol="ETH",
+        # One provider refusing a call is not a reason for a case to stop:
+        # this is the backup asked when the primary does.
+        fallback_rpc_env_var="ANKR_ETHEREUM_RPC_URL",
     ),
     "polygon": ChainConfig(
         key="polygon",
@@ -156,6 +163,20 @@ def resolve_rpc_url(chain_key: str, environ: dict[str, str] | None = None) -> st
             },
         )
     return url
+
+
+def resolve_fallback_rpc_url(chain_key: str, environ: dict[str, str] | None = None) -> str | None:
+    """The backup endpoint for a chain, or None when the deployment has none.
+
+    Unlike the primary URL, a missing backup is not an error: a deployment that
+    names one endpoint reads through one endpoint, exactly as before.
+    """
+
+    config = get_chain_config(chain_key)
+    if not config.fallback_rpc_env_var:
+        return None
+    env = os.environ if environ is None else environ
+    return env.get(config.fallback_rpc_env_var) or None
 
 
 def chain_is_configured(chain_key: str, environ: dict[str, str] | None = None) -> bool:
