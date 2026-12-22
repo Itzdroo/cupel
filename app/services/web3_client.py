@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 import logging
+import time
 from typing import Any
 
 from web3 import Web3
@@ -28,6 +29,33 @@ LOG_LIMIT_ERROR_MARKERS = (
     "exceed",
 )
 ERC721_TRANSFER_TOPIC = TRANSFER_TOPIC
+
+# A provider's name, for logs and for the note in a payload. An endpoint URL
+# carries the key, so the label is the only part of one that is ever written
+# down. The order matters only where one name contains another.
+PROVIDER_MARKERS = (
+    ("alchemy", "Alchemy"),
+    ("ankr", "Ankr"),
+    ("infura", "Infura"),
+    ("quicknode", "QuickNode"),
+    ("blockscout", "Blockscout"),
+)
+
+# How long the backup is asked first after the primary refuses a call. A
+# provider that is down would otherwise cost its full retry backoff on every
+# call of a trace; a minute is long enough to finish one trace and short enough
+# that the next trace asks the primary again.
+PRIMARY_REFUSAL_WINDOW_SECONDS = 60.0
+
+
+def provider_label(url: str | None) -> str:
+    """A name for the provider an endpoint belongs to, safe to log."""
+
+    text = (url or "").lower()
+    for marker, label in PROVIDER_MARKERS:
+        if marker in text:
+            return label
+    return "custom" if text else "none"
 
 ERC20_STRING_ABI: list[dict[str, Any]] = [
     {
@@ -79,7 +107,14 @@ logger = logging.getLogger(__name__)
 
 
 class EthereumClient:
-    """EVM trace client: eth_getLogs over one chain's RPC endpoint."""
+    """EVM trace client: eth_getLogs over one chain's RPC endpoint.
+
+    A deployment may name a second endpoint from a different company. It is
+    asked only when the first refuses a call, and the ask is per call: a call
+    every provider refuses fails the request the way a single provider's
+    refusal always has, so a partly-read trace is never returned as a whole
+    one.
+    """
 
     address_codec = EVM_CODEC
 
@@ -94,26 +129,80 @@ class EthereumClient:
     def normalize_address(self, address: str) -> str:
         return self.checksum_address(address)
 
-    def __init__(self, settings: Settings, rpc_url: str | None = None) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        rpc_url: str | None = None,
+        fallback_rpc_url: str | None = None,
+    ) -> None:
         self.settings = settings
         self.rpc_url = rpc_url or settings.ethereum_rpc_url
-        provider = Web3.HTTPProvider(
-            self.rpc_url,
-            request_kwargs={"timeout": settings.rpc_timeout_seconds},
+        # A backup that is the same endpoint adds nothing, so it is dropped
+        # rather than asked twice.
+        self.fallback_rpc_url = (
+            fallback_rpc_url if fallback_rpc_url and fallback_rpc_url != self.rpc_url else None
         )
-        self.w3 = Web3(provider)
+        self._providers: list[tuple[str, Web3]] = [self._build_provider(self.rpc_url)]
+        if self.fallback_rpc_url:
+            self._providers.append(self._build_provider(self.fallback_rpc_url))
+        self._active_provider = 0
+        self._prefer_fallback_until = 0.0
+        self._warnings: list[str] = []
+        self._noted_providers: set[str] = set()
         self._timestamp_cache: dict[int, int] = {}
         self._token_cache: dict[str, TokenMetadata] = {}
 
+    def _build_provider(self, url: str) -> tuple[str, Web3]:
+        provider = Web3.HTTPProvider(
+            url,
+            request_kwargs={"timeout": self.settings.rpc_timeout_seconds},
+        )
+        return provider_label(url), Web3(provider)
+
+    @property
+    def w3(self) -> Web3:
+        """The endpoint the call being made now is going to."""
+
+        return self._providers[self._active_provider][1]
+
+    @property
+    def provider_names(self) -> list[str]:
+        return [label for label, _ in self._providers]
+
     def ensure_connected(self) -> None:
-        try:
-            _ = self.w3.eth.chain_id  # real round-trip RPC call; is_connected() silently returns False on HTTPS
-        except Exception as exc:
-            logger.error(
-                "rpc_call_failed",
-                extra={"event_name": "rpc_failure", "action": "check provider connection", "error_type": type(exc).__name__},
-            )
-            raise RpcConnectionError("Could not reach RPC provider", details={"rpc_url": self.rpc_url, "error": str(exc)}) from exc
+        last_error: Exception | None = None
+        for index, (label, w3) in enumerate(self._providers):
+            self._active_provider = index
+            try:
+                _ = w3.eth.chain_id  # real round-trip RPC call; is_connected() silently returns False on HTTPS
+            except Exception as exc:
+                last_error = exc
+                logger.info(
+                    "rpc_provider_unavailable",
+                    extra={
+                        "event_name": "rpc_failure",
+                        "action": "check provider connection",
+                        "provider": label,
+                        "error_type": type(exc).__name__,
+                    },
+                )
+                continue
+            if index > 0:
+                self._note_fallback(label)
+                self._prefer_fallback_until = time.monotonic() + PRIMARY_REFUSAL_WINDOW_SECONDS
+            return
+        logger.error(
+            "rpc_call_failed",
+            extra={
+                "event_name": "rpc_failure",
+                "action": "check provider connection",
+                "error_type": type(last_error).__name__ if last_error else "Unknown",
+            },
+        )
+        raise RpcConnectionError(
+            "Could not reach RPC provider",
+            details={"providers": self.provider_names, "error": str(last_error)},
+        ) from last_error
 
     def checksum_address(self, address: str) -> str:
         try:
@@ -249,13 +338,23 @@ class EthereumClient:
         return metadata
 
     def _read_symbol(self, contract_address: str) -> str | None:
-        contract = self.w3.eth.contract(address=contract_address, abi=ERC20_STRING_ABI)
+        # The contract is built inside the call, not before it: a call answered
+        # by the backup provider has to read through the backup's endpoint.
         try:
-            value = self._rpc_call(lambda: contract.functions.symbol().call(), "read token symbol")
+            value = self._rpc_call(
+                lambda: self.w3.eth.contract(address=contract_address, abi=ERC20_STRING_ABI)
+                .functions.symbol()
+                .call(),
+                "read token symbol",
+            )
         except Exception:
-            bytes_contract = self.w3.eth.contract(address=contract_address, abi=ERC20_BYTES32_SYMBOL_ABI)
             try:
-                value = self._rpc_call(lambda: bytes_contract.functions.symbol().call(), "read token bytes32 symbol")
+                value = self._rpc_call(
+                    lambda: self.w3.eth.contract(address=contract_address, abi=ERC20_BYTES32_SYMBOL_ABI)
+                    .functions.symbol()
+                    .call(),
+                    "read token bytes32 symbol",
+                )
             except Exception:
                 return None
         if isinstance(value, bytes):
@@ -263,9 +362,13 @@ class EthereumClient:
         return str(value)[:32] if value is not None else None
 
     def _read_decimals(self, contract_address: str) -> int:
-        contract = self.w3.eth.contract(address=contract_address, abi=ERC20_STRING_ABI)
         try:
-            value = self._rpc_call(lambda: contract.functions.decimals().call(), "read token decimals")
+            value = self._rpc_call(
+                lambda: self.w3.eth.contract(address=contract_address, abi=ERC20_STRING_ABI)
+                .functions.decimals()
+                .call(),
+                "read token decimals",
+            )
             decimals = int(value)
             return decimals if 0 <= decimals <= 255 else 18
         except Exception:
@@ -280,14 +383,77 @@ class EthereumClient:
             start = end + 1
 
     def _rpc_call(self, operation: Any, action: str) -> Any:
-        try:
-            return retry_with_backoff(operation, should_retry=lambda exc: is_retryable_message(str(exc)))
-        except Exception as exc:
-            logger.error(
-                "rpc_call_failed",
-                extra={"event_name": "rpc_failure", "action": action, "error_type": type(exc).__name__},
-            )
-            raise RpcQueryError(f"RPC failed while attempting to {action}", details={"error": str(exc)}) from exc
+        last_error: Exception | None = None
+        for index in self._provider_order():
+            label, _w3 = self._providers[index]
+            self._active_provider = index
+            try:
+                result = retry_with_backoff(operation, should_retry=lambda exc: is_retryable_message(str(exc)))
+            except Exception as exc:
+                last_error = exc
+                logger.info(
+                    "rpc_provider_refused",
+                    extra={
+                        "event_name": "rpc_fallback",
+                        "action": action,
+                        "provider": label,
+                        "error_type": type(exc).__name__,
+                    },
+                )
+                continue
+            if index != 0:
+                self._note_fallback(label)
+                self._prefer_fallback_until = time.monotonic() + PRIMARY_REFUSAL_WINDOW_SECONDS
+            return result
+        # Every configured provider refused this call. A trace is never handed
+        # back half-read: the request fails here, as it did with one provider.
+        self._prefer_fallback_until = 0.0
+        logger.error(
+            "rpc_call_failed",
+            extra={
+                "event_name": "rpc_failure",
+                "action": action,
+                "error_type": type(last_error).__name__ if last_error else "Unknown",
+            },
+        )
+        raise RpcQueryError(
+            f"RPC failed while attempting to {action}",
+            details={"providers": self.provider_names, "error": str(last_error)},
+        ) from last_error
+
+    def _provider_order(self) -> list[int]:
+        """Which endpoint answers this call first, and in what order.
+
+        The primary is first unless it has just refused a call, in which case
+        the backup is asked first for one short window so a provider that is
+        down does not pay its retry backoff on every call of the same trace.
+        Every call still needs an answer from one of them.
+        """
+
+        if len(self._providers) < 2:
+            return [0]
+        if time.monotonic() < self._prefer_fallback_until:
+            return list(range(1, len(self._providers))) + [0]
+        return list(range(len(self._providers)))
+
+    def _note_fallback(self, label: str) -> None:
+        """Say once per trace which provider answered after the primary refused."""
+
+        if label in self._noted_providers:
+            return
+        self._noted_providers.add(label)
+        primary = self._providers[0][0]
+        self._warnings.append(
+            f"Part of this trace was read through {label}, the backup RPC provider, because "
+            f"{primary} refused those calls. Every call was answered by one provider or the other."
+        )
+
+    def take_warnings(self) -> list[str]:
+        """Warnings collected during a trace, handed to the caller once."""
+
+        collected, self._warnings = self._warnings, []
+        self._noted_providers = set()
+        return collected
 
     @staticmethod
     def log_tx_hash(log: dict[str, Any]) -> str:

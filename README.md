@@ -125,6 +125,7 @@ Settings are environment variables, read at startup:
 | Variable | Default | What it does |
 | --- | --- | --- |
 | `ETHEREUM_RPC_URL` | `http://localhost:8545` | RPC endpoint for Ethereum |
+| `ANKR_ETHEREUM_RPC_URL` | unset | Backup Ethereum endpoint from a second company (Ankr), asked only when the primary refuses a call; unset means one provider, as before |
 | `POLYGON_RPC_URL`, `BSC_RPC_URL`, `ARBITRUM_RPC_URL`, `BASE_RPC_URL` | unset | Additional chains; unset means the chain is disabled |
 | `MAX_BLOCK_RANGE` | `5` | Hard cap on blocks per request (EVM chains) |
 | `TRON_API_URL` | `https://api.trongrid.io` | TRON HTTP API base URL |
