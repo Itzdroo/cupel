@@ -32,6 +32,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 from scripts.ml.blockscout import BlockscoutClient, BlockscoutError  # noqa: E402
+from scripts.ml.history_source import history_source  # noqa: E402
 from scripts.ml.dataset import (  # noqa: E402
     CACHE_DIR,
     HOLDER_TOKENS,
@@ -86,7 +87,7 @@ def _load_state() -> dict:
     return {"results": {}, "candidates": _candidates(), "started_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
 
 
-def _features_for(client: BlockscoutClient, address: str) -> tuple[str, dict | None, bool]:
+def _features_for(source, address: str) -> tuple[str, dict | None, bool]:
     """Status, features and whether the history was cut at the page cap.
 
     The cut matters: a wallet truncated at the cap looks less busy than it is,
@@ -96,7 +97,7 @@ def _features_for(client: BlockscoutClient, address: str) -> tuple[str, dict | N
     """
 
     try:
-        transfers, capped = client.token_transfers_capped(address, max_pages=MAX_PAGES)
+        transfers, capped = source.token_transfers_capped(address, max_pages=MAX_PAGES)
     except BlockscoutError:
         return "error", None, False
     events = [event for event in (to_event(row) for row in transfers) if event is not None]
@@ -135,6 +136,12 @@ def _holder_pool(client: BlockscoutClient, wanted: int) -> list[str]:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--minutes", type=float, default=2.0)
+    parser.add_argument(
+        "--source",
+        default="blockscout",
+        choices=["blockscout", "etherscan"],
+        help="provider to read wallet history from; the ordinary-wallet pool still comes from Blockscout",
+    )
     parser.add_argument("--write", action="store_true", help="write the frozen set file from what has been fetched")
     parser.add_argument("--retries", type=int, default=3, help="fetch attempts per address before it is recorded as an error")
     parser.add_argument("--pause", type=float, default=0.25, help="minimum gap between requests, seconds")
@@ -163,6 +170,10 @@ def main() -> None:
         STATE.write_text(json.dumps(state))
         print(f"requeued {len(retried)} failed fetches, front of queue", flush=True)
     client = BlockscoutClient(CACHE_DIR / "blockscout", pause=args.pause, retries=args.retries, timeout=10.0)
+    # The history read can come from a keyed provider when the public one is
+    # refusing; the holder sampling below cannot, so it stays on Blockscout and
+    # an existing state file keeps the pool it already picked.
+    source = history_source(args.source, client=client)
     if len(state["candidates"].get("scam") or []) < 3000:
         state["candidates"]["scam"] = _candidates()["scam"]
     if not state["candidates"].get("ordinary"):
@@ -199,7 +210,7 @@ def main() -> None:
     while pending and time.monotonic() < deadline:
         batch, pending = pending[:6], pending[6:]
         with ThreadPoolExecutor(max_workers=args.workers) as pool:
-            outcomes = list(pool.map(lambda a: (a, *_features_for(client, a)), batch))
+            outcomes = list(pool.map(lambda a: (a, *_features_for(source, a)), batch))
         for address, status, features, capped in outcomes:
             state["results"][address] = {
                 "label": labels[address],
