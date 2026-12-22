@@ -36,6 +36,26 @@ from app.services.web3_client import EthereumClient, provider_label
 logger = logging.getLogger(__name__)
 
 
+def exit_hop_highlight(hop) -> str:
+    """The first highlight: where the funds went first, and what the two lists are.
+
+    The two lists start from different places. The value list measures hops
+    from the traced wallet, undirected, and is sorted by value; the risk
+    ranking scores what the model scores, which on an incident is the wallets
+    downstream of this hop and on any other profile is the whole case. On the
+    documented TRON case the two lists share one address and the exit hop is
+    not in the value list at all, so a sentence saying the value list starts
+    here described a correspondence nothing computes.
+    """
+
+    return (
+        f"Funds first left the traced wallet to {hop.address} at block {hop.block_number} "
+        f"({hop.amount:g} {hop.token_symbol}). The value list below is in value order, "
+        "with hops counted from the traced wallet, so it is not the same list as the "
+        "risk ranking, which is the one that says which wallet to read first."
+    )
+
+
 class FlowAnalyzer:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
@@ -278,16 +298,7 @@ class FlowAnalyzer:
             widen_limit=self.settings.ml_history_wallets,
         )
         if payload.ml_risk and payload.ml_risk.exit_hop:
-            hop = payload.ml_risk.exit_hop
-            report.highlights.insert(
-                0,
-                f"Funds first left the traced wallet to {hop.address} at block {hop.block_number} "
-                # What sits below is the value list, in value order. Calling it
-                # a ranking told a reader the first row was the wallet to open
-                # first, which is the risk ranking's job and a different list.
-                f"({hop.amount:g} {hop.token_symbol}); the value list below starts from that hop. "
-                "The risk ranking says which of those wallets to read first.",
-            )
+            report.highlights.insert(0, exit_hop_highlight(payload.ml_risk.exit_hop))
         if self.settings.cache_enabled and request.use_cache:
             self.cache.set(request, payload, provider_fingerprint=fingerprint)
         if get_chain_config(request.chain).family == "tron":
