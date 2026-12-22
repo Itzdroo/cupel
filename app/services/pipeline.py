@@ -4,7 +4,7 @@ import logging
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 
-from app.core.chains import get_chain_config, resolve_rpc_url, window_blocks_for
+from app.core.chains import get_chain_config, resolve_fallback_rpc_url, resolve_rpc_url, window_blocks_for
 from app.core.config import APP_DIR, Settings
 from app.core.exceptions import AnalyzerError, DecodeError
 from app.models.schemas import AnalysisMetadata, AnalyzeRequest, DecodedTransferEvent, SankeyPayload
@@ -30,7 +30,7 @@ from app.services.persistence import AnalysisCache, provider_fingerprint
 from app.services.reporting import UseCaseReportBuilder
 from app.services.serializer import D3PayloadSerializer
 from app.services.tron_client import TronClient, credits_spent, reset_credits_spent
-from app.services.web3_client import EthereumClient
+from app.services.web3_client import EthereumClient, provider_label
 
 
 logger = logging.getLogger(__name__)
@@ -81,6 +81,15 @@ class FlowAnalyzer:
             self.wallet_history.alchemy_depth(),
             self.wallet_history.etherscan_depth(),
         )
+        # The same one-line honesty for the trace chain: which provider answers,
+        # and whether a backup from a second company is configured at all. Names
+        # only, never the URLs, because a URL carries its key.
+        trace_fallback = resolve_fallback_rpc_url("ethereum")
+        logger.info(
+            "trace_chain chain=ethereum primary=%s fallback=%s",
+            provider_label(resolve_rpc_url("ethereum")),
+            provider_label(trace_fallback) if trace_fallback else "none",
+        )
         self.report_builder = UseCaseReportBuilder()
         self.serializer = D3PayloadSerializer()
         self._clients: dict[str, Any] = {}
@@ -98,11 +107,22 @@ class FlowAnalyzer:
         if chain not in self._clients:
             config = get_chain_config(chain)
             rpc_url = resolve_rpc_url(chain)
+            fallback_url = resolve_fallback_rpc_url(chain)
             if config.family == "tron":
                 self._clients[chain] = TronClient(self.settings, api_url=rpc_url)
             else:
-                self._clients[chain] = EthereumClient(self.settings, rpc_url=rpc_url)
-            self._provider_fingerprints[chain] = provider_fingerprint(f"{chain}:{rpc_url}")
+                self._clients[chain] = EthereumClient(
+                    self.settings,
+                    rpc_url=rpc_url,
+                    fallback_rpc_url=fallback_url,
+                )
+            # A trace answered partly by the backup is a different provenance
+            # from one read straight through the primary, and a cached payload
+            # carries the note that says so. The fingerprint includes the backup
+            # so a payload cached before one was configured is not served as if
+            # it had been read through both.
+            fingerprint_key = f"{chain}:{rpc_url}" + (f"|fallback:{fallback_url}" if fallback_url else "")
+            self._provider_fingerprints[chain] = provider_fingerprint(fingerprint_key)
         return self._clients[chain]
 
     def etherscan_for(self, chain: str) -> EtherscanClient:
