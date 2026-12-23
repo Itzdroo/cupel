@@ -1,0 +1,84 @@
+{
+  "generated_at": "2026-12-23T10:34:45+0530",
+  "model_version": "0.2.0",
+  "negatives_mode": "uniform",
+  "positives_listed": 353,
+  "positives_scored": 324,
+  "negatives_scored": 123,
+  "runs": {
+    "legacy": {
+      "auc": 0.403,
+      "ci95": [
+        0.334,
+        0.473
+      ],
+      "stratified_auc": 0.463,
+      "strata": [
+        {
+          "bucket": 0,
+          "positives": 107,
+          "negatives": 12,
+          "auc": 0.467
+        },
+        {
+          "bucket": 150,
+          "positives": 104,
+          "negatives": 100,
+          "auc": 0.462
+        }
+      ],
+      "positives": 324,
+      "negatives": 123,
+      "pos_medians": {
+        "token_breadth": 1.39,
+        "counterparty_breadth": 2.77,
+        "activity_volume": 3.94
+      },
+      "neg_medians": {
+        "token_breadth": 0.69,
+        "counterparty_breadth": 3.71,
+        "activity_volume": 5.02
+      }
+    },
+    "fixed": {
+      "auc": 0.438,
+      "ci95": [
+        0.368,
+        0.507
+      ],
+      "stratified_auc": 0.441,
+      "strata": [
+        {
+          "bucket": 0,
+          "positives": 107,
+          "negatives": 12,
+          "auc": 0.368
+        },
+        {
+          "bucket": 150,
+          "positives": 104,
+          "negatives": 100,
+          "auc": 0.45
+        }
+      ],
+      "positives": 324,
+      "negatives": 123,
+      "pos_medians": {
+        "token_breadth": 1.39,
+        "counterparty_breadth": 2.77,
+        "activity_volume": 3.94
+      },
+      "neg_medians": {
+        "token_breadth": 0.69,
+        "counterparty_breadth": 3.71,
+        "activity_volume": 5.02
+      }
+    }
+  },
+  "caveats": [
+    "Sanctions are not scam labels; a sanctioned address can be a service's deposit address.",
+    "Negatives are drawn uniformly over transfers in time, without reference to a positive, and filtered to wallets with at least four transfers.",
+    "Both classes are censored at 150 transfers (three pages of fifty).",
+    "Energy and bandwidth rental is excluded only where an operator is known; the operator list was empty here."
+  ]
+}
