@@ -9,12 +9,31 @@ from app.core.exceptions import ChainUnavailableError
 @dataclass(frozen=True)
 class ChainConfig:
     key: str
-    chain_id: int
+    chain_id: int | None
     display_name: str
     rpc_env_var: str
     default_rpc_url: str | None
     explorer_api_url: str
     native_symbol: str
+    # "evm" chains share one trace client and one address format; "tron" has its
+    # own client, its own base58 address form and its own block cadence.
+    family: str = "evm"
+    address_hint: str = "0x..."
+    # The structural heuristics ask "did this happen quickly", and the answer
+    # has to be a duration, not a block count: the same 2 blocks is 24s on
+    # Ethereum and 6s on TRON, so a block count silently asks a different
+    # question on every chain. default_window_seconds is the starting value on
+    # every chain; default_block_window is that same duration in this chain's
+    # blocks, for display, and a test pins the two together.
+    default_window_seconds: float = 24.0
+    default_block_window: int = 2
+    block_seconds: float = 12.0
+    # Tighter than the per-deployment cap where a provider charges per block.
+    block_range_cap: int | None = None
+    # A second endpoint from a different company, read only when the primary
+    # refuses a call. None means this chain has no backup, which is every chain
+    # until a deployment sets the variable.
+    fallback_rpc_env_var: str | None = None
 
 
 CHAIN_REGISTRY: dict[str, ChainConfig] = {
@@ -26,6 +45,9 @@ CHAIN_REGISTRY: dict[str, ChainConfig] = {
         default_rpc_url="http://localhost:8545",
         explorer_api_url="https://api.etherscan.io/api",
         native_symbol="ETH",
+        # One provider refusing a call is not a reason for a case to stop:
+        # this is the backup asked when the primary does.
+        fallback_rpc_env_var="ANKR_ETHEREUM_RPC_URL",
     ),
     "polygon": ChainConfig(
         key="polygon",
@@ -35,6 +57,8 @@ CHAIN_REGISTRY: dict[str, ChainConfig] = {
         default_rpc_url=None,
         explorer_api_url="https://api.polygonscan.com/api",
         native_symbol="POL",
+        default_block_window=12,
+        block_seconds=2.0,
     ),
     "bsc": ChainConfig(
         key="bsc",
@@ -44,6 +68,8 @@ CHAIN_REGISTRY: dict[str, ChainConfig] = {
         default_rpc_url=None,
         explorer_api_url="https://api.bscscan.com/api",
         native_symbol="BNB",
+        default_block_window=8,
+        block_seconds=3.0,
     ),
     "arbitrum": ChainConfig(
         key="arbitrum",
@@ -53,6 +79,8 @@ CHAIN_REGISTRY: dict[str, ChainConfig] = {
         default_rpc_url=None,
         explorer_api_url="https://api.arbiscan.io/api",
         native_symbol="ETH",
+        default_block_window=60,
+        block_seconds=0.25,
     ),
     "base": ChainConfig(
         key="base",
@@ -62,6 +90,21 @@ CHAIN_REGISTRY: dict[str, ChainConfig] = {
         default_rpc_url=None,
         explorer_api_url="https://api.basescan.org/api",
         native_symbol="ETH",
+        default_block_window=12,
+        block_seconds=2.0,
+    ),
+    "tron": ChainConfig(
+        key="tron",
+        chain_id=None,
+        display_name="TRON",
+        rpc_env_var="TRON_API_URL",
+        default_rpc_url="https://api.trongrid.io",
+        explorer_api_url="https://api.trongrid.io",
+        native_symbol="TRX",
+        family="tron",
+        address_hint="T...",
+        default_block_window=8,
+        block_seconds=3.0,
     ),
 }
 
@@ -74,6 +117,37 @@ def get_chain_config(chain_key: str) -> ChainConfig:
             details={"chain": chain_key, "supported_chains": sorted(CHAIN_REGISTRY)},
         )
     return config
+
+
+# The heuristics compare block numbers, so a duration has to become a block
+# count. The cap keeps a fast chain's converted window from turning the
+# O(events x window) detectors into a stall; when it binds, the payload says so.
+MAX_WINDOW_BLOCKS = 60
+
+
+def blocks_for_window(chain_key: str, seconds: float) -> int:
+    """Blocks covering ``seconds`` on this chain.
+
+    This is the only place a duration becomes a block count. Ethereum is
+    unchanged by construction: the default 24s is two 12s blocks, which is the
+    window the detectors ran with before they took a duration.
+    """
+
+    config = get_chain_config(chain_key)
+    if seconds <= 0:
+        return 0
+    blocks = int(round(seconds / config.block_seconds))
+    return max(1, min(MAX_WINDOW_BLOCKS, blocks))
+
+
+def window_blocks_for(chain_key: str, seconds: float) -> tuple[int, bool]:
+    """(blocks, capped) for a duration on a chain."""
+
+    config = get_chain_config(chain_key)
+    if seconds <= 0:
+        return 0, False
+    raw = int(round(seconds / config.block_seconds))
+    return blocks_for_window(chain_key, seconds), raw > MAX_WINDOW_BLOCKS
 
 
 def resolve_rpc_url(chain_key: str, environ: dict[str, str] | None = None) -> str:
@@ -91,6 +165,20 @@ def resolve_rpc_url(chain_key: str, environ: dict[str, str] | None = None) -> st
     return url
 
 
+def resolve_fallback_rpc_url(chain_key: str, environ: dict[str, str] | None = None) -> str | None:
+    """The backup endpoint for a chain, or None when the deployment has none.
+
+    Unlike the primary URL, a missing backup is not an error: a deployment that
+    names one endpoint reads through one endpoint, exactly as before.
+    """
+
+    config = get_chain_config(chain_key)
+    if not config.fallback_rpc_env_var:
+        return None
+    env = os.environ if environ is None else environ
+    return env.get(config.fallback_rpc_env_var) or None
+
+
 def chain_is_configured(chain_key: str, environ: dict[str, str] | None = None) -> bool:
     config = get_chain_config(chain_key)
     env = os.environ if environ is None else environ
@@ -104,6 +192,12 @@ def describe_chains() -> list[dict[str, object]]:
             "chain_id": config.chain_id,
             "display_name": config.display_name,
             "native_symbol": config.native_symbol,
+            "family": config.family,
+            "address_hint": config.address_hint,
+            "default_window_seconds": config.default_window_seconds,
+            "max_window_blocks": MAX_WINDOW_BLOCKS,
+            "default_block_window": config.default_block_window,
+            "block_seconds": config.block_seconds,
             "configured": chain_is_configured(config.key),
         }
         for config in CHAIN_REGISTRY.values()

@@ -1,4 +1,4 @@
-/* Cupel panels: the graph workspace, the side panel and the ML ranking. */
+/* Skelf panels: the graph workspace, the side panel and the ML ranking. */
 
 /* -------------------------------------------------------------- workspace */
 
@@ -304,6 +304,21 @@ html[data-theme="editorial"] .graph-banner strong {
   fill: var(--node-venue);
 }
 
+/* A grouped bucket stands for wallets that were not drawn one by one, so it is
+   hatched rather than solid: it must not read as one more wallet. */
+.node-group.role-bucket .node-bar {
+  fill: var(--node-plain);
+  fill-opacity: 0.32;
+  stroke: var(--node-plain);
+  stroke-width: 0.9;
+  stroke-dasharray: 2.5 2.5;
+}
+
+.node-group.role-bucket .node-label {
+  fill: var(--muted);
+  font-style: italic;
+}
+
 .node-group.sankey:hover .node-bar,
 .node-group.sankey.is-selected .node-bar {
   fill: var(--ink);
@@ -404,6 +419,12 @@ html[data-theme="editorial"] .graph-banner strong {
   border: 1.5px solid var(--node-venue);
 }
 
+.legend-dot.role-bucket {
+  background: transparent;
+  border: 1.2px dashed var(--node-plain);
+  border-radius: 2px;
+}
+
 .legend-line span {
   width: 26px;
   height: 2px;
@@ -474,6 +495,36 @@ html[data-theme="dense"] .side-panel section {
 html[data-theme="editorial"] .report-panel > strong {
   font-size: 22px;
   font-weight: 400;
+}
+
+/* What the trace cannot prove. A hairline above, the same muted ink as the rest
+ * of the card, and no accent: these lines say where the case stops, so they are
+ * read after the findings rather than competing with them. */
+.provenance {
+  display: grid;
+  gap: 6px;
+  margin-top: 4px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.provenance > strong {
+  font-size: 11px;
+  letter-spacing: var(--label-spacing);
+  text-transform: uppercase;
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.provenance p {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+html[data-theme="editorial"] .provenance p {
+  color: var(--ink);
+  opacity: 0.72;
 }
 
 .report-panel p {
@@ -807,4 +858,123 @@ html[data-theme="editorial"] .rank-row {
 
   .toolbar { flex-wrap: wrap; gap: 8px; }
   .toolbar-actions { width: 100%; justify-content: flex-start; }
+}
+
+.finding-partial { margin-top: 6px; font-size: 12px; opacity: 0.9; font-style: italic; }
+
+/* The fact before the sentence. A qualified total leads with the qualification,
+ * in the accent the page already uses for one, so a reader who takes the number
+ * and stops has still been told. */
+.partial-tag {
+  display: inline-block;
+  margin-right: 7px;
+  color: var(--accent);
+  font-family: var(--font-body);
+  font-size: 9.5px;
+  font-style: normal;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  vertical-align: 1px;
+}
+
+/* The window a chain cannot cover: on the form, where the number was typed. */
+.window-note {
+  grid-column: 1 / -1;
+  margin: -4px 0 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--accent);
+}
+
+/* Rules that ran and declined, on a case that did find something: quieter than
+   a finding, and below it, so the findings still lead. */
+.declined-rules {
+  display: grid;
+  gap: 6px;
+  margin-top: 4px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.declined-rules h3 {
+  margin: 0;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: var(--label-spacing);
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.declined-rule {
+  display: grid;
+  gap: 2px;
+}
+
+.declined-rule strong {
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
+.declined-rule div {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--muted);
+  opacity: 0.9;
+}
+
+.rank-heading {
+  margin: 0.6rem 0 0.25rem;
+  font-size: 0.72rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted, #8a8f98);
+}
+
+.rank-recipient {
+  opacity: 0.85;
+}
+
+.rank-recipient .rank-index {
+  color: var(--muted, #8a8f98);
+}
+
+.ml-caveat {
+  margin: 0.5rem 0 0.35rem;
+  font-size: 0.78rem;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+/* Says in plain words that the dispersal list is value order, not risk order. */
+.dispersal-note {
+  margin: 0 0 6px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+/* The report's candidate list: value order, one wallet per row, no score. */
+.candidate-card {
+  display: grid;
+  gap: 2px;
+  padding: 9px 0;
+  border-top: 1px solid var(--line);
+}
+
+.candidate-card:first-of-type {
+  border-top: none;
+}
+
+.candidate-addr {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+
+.candidate-justification {
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--muted);
 }

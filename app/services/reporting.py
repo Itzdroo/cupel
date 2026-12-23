@@ -5,6 +5,7 @@ from typing import Any
 
 import networkx as nx
 
+from app.services.heuristics import PARTIAL_NOTE
 from app.models.schemas import (
     AnalysisProfile,
     AnomalyFinding,
@@ -24,6 +25,7 @@ class UseCaseReportBuilder:
         *,
         profile: AnalysisProfile,
         root_target: str | None = None,
+        partial_wallets: frozenset[str] = frozenset(),
     ) -> UseCaseReport:
         # The traced address is an input, not a discovered role. Incident
         # response treats it as the victim, so it is excluded there; the audit
@@ -39,7 +41,14 @@ class UseCaseReportBuilder:
             return self._defi_audit_report(graph, events, anomalies, protocol_roles)
         if profile == "compliance_reporting":
             return self._compliance_report(graph, events, anomalies, protocol_roles)
-        return self._incident_response_report(graph, events, anomalies, protocol_roles)
+        return self._incident_response_report(
+            graph,
+            events,
+            anomalies,
+            protocol_roles,
+            root_target=root_target,
+            partial_wallets=partial_wallets,
+        )
 
     def detect_protocol_roles(
         self,
@@ -181,6 +190,151 @@ class UseCaseReportBuilder:
             graph.nodes[node]["tags"] = sorted(set(tags))
             graph.nodes[node]["risk_score"] = round(min(1.0, risk_score), 4)
 
+    # -- recommended actions ------------------------------------------------
+    # Actions are written from what the case actually holds. A fixed list tells
+    # an investigator to escalate findings that were never raised and to check
+    # touchpoints that do not exist, which reads as boilerplate on a thin case
+    # and, worse, implies work the case does not support.
+    def _incident_actions(
+        self,
+        *,
+        anomalies: list[AnomalyFinding],
+        exchange_roles: list[ProtocolRoleFinding],
+        bridge_roles: list[ProtocolRoleFinding],
+        ranked_candidates: list[RankedDispersalCandidate],
+        events: list[DecodedTransferEvent],
+    ) -> list[str]:
+        if not events:
+            return [
+                "No transfer was decoded for this window: check the address, the block range and the token filter before reporting anything.",
+            ]
+        high = [finding for finding in anomalies if finding.severity == "high"]
+        medium = [finding for finding in anomalies if finding.severity == "medium"]
+        actions: list[str] = []
+        if high:
+            actions.append(
+                f"Prioritise the {len(high)} high-severity path(s) for exchange or bridge notification."
+            )
+        elif medium:
+            actions.append(
+                f"No high-severity finding fired. Review the {len(medium)} medium-severity finding(s) before treating this window as clean."
+            )
+        elif anomalies:
+            actions.append(
+                f"Only {len(anomalies)} low-severity finding(s) fired. Widen the block range before treating this wallet as low risk."
+            )
+        else:
+            actions.append(
+                "No rule finding fired on this window. That is not evidence of ordinary behaviour: widen the block range before drawing a conclusion."
+            )
+        if exchange_roles:
+            actions.append(
+                f"Escalate the {len(exchange_roles)} exchange candidate wallet(s) that receive or send the suspicious chain, and draft the freeze request from that touchpoint."
+            )
+        else:
+            actions.append(
+                "No exchange candidate appeared in this window, so no freeze request can be drafted from it."
+            )
+        if bridge_roles:
+            actions.append(
+                f"Inspect the {len(bridge_roles)} bridge candidate wallet(s) for a cross-chain exit."
+            )
+        if ranked_candidates:
+            # The list this counts is value order, and calling it a ranking sent
+            # a reader to the largest transfer instead of the highest-risk
+            # wallet: on the documented case those are different addresses. The
+            # pointer goes to the risk ranking, which is a different list.
+            actions.append(
+                f"{len(ranked_candidates)} dispersal candidate(s) are listed in value order, largest transfer first. "
+                "Read the risk ranking first: value order and risk order answer different questions, and the wallet "
+                "to open first is the top of the risk ranking, not the top of this list."
+            )
+        actions.append("Export the report payload before widening the block range.")
+        actions.append(
+            "Increase max depth only after confirming the root address and the initial dispersal path."
+        )
+        return actions
+
+    def _defi_actions(
+        self,
+        *,
+        defi_roles: list[ProtocolRoleFinding],
+        exchange_roles: list[ProtocolRoleFinding],
+        bridge_roles: list[ProtocolRoleFinding],
+        anomalies: list[AnomalyFinding],
+        events: list[DecodedTransferEvent],
+    ) -> list[str]:
+        if not events:
+            return [
+                "No transfer was decoded for this window: check the address, the block range and the token filter before auditing anything.",
+            ]
+        pools = [role for role in defi_roles if role.role == "liquidity_pool_candidate"]
+        routers = [role for role in defi_roles if role.role == "swap_router_candidate"]
+        actions: list[str] = []
+        if pools:
+            actions.append(
+                f"Review the {len(pools)} liquidity pool candidate(s) for abnormal reserve movement."
+            )
+        if routers:
+            actions.append(
+                f"Compare the {len(routers)} router candidate(s) against known protocol deployments before sign-off."
+            )
+        if not pools and not routers:
+            actions.append(
+                "No router or pool candidate met the structural test in this window. Widen the range before concluding the protocol behaved normally."
+            )
+        if exchange_roles:
+            actions.append(
+                f"Check the {len(exchange_roles)} exchange candidate wallet(s) for custodial entry or exit points."
+            )
+        if bridge_roles:
+            actions.append(
+                f"Escalate the {len(bridge_roles)} bridge candidate wallet(s) for cross-chain validation."
+            )
+        if anomalies:
+            actions.append(
+                f"Inspect the {len(anomalies)} anomaly finding(s) that overlap protocol candidates."
+            )
+        else:
+            actions.append(
+                "No anomaly finding overlapped a protocol candidate in this window."
+            )
+        return actions
+
+    def _compliance_actions(
+        self,
+        *,
+        anomalies: list[AnomalyFinding],
+        exchange_roles: list[ProtocolRoleFinding],
+        bridge_roles: list[ProtocolRoleFinding],
+        events: list[DecodedTransferEvent],
+    ) -> list[str]:
+        if not events:
+            return [
+                "No transfer was decoded for this window: check the address, the block range and the token filter before filing anything.",
+            ]
+        actions = [
+            "Attach the exported JSON report to the case file with the RPC provider and block range.",
+            "Preserve transaction hashes and graph payload as reproducible evidence references.",
+        ]
+        if anomalies:
+            actions.append(
+                f"Review the {len(anomalies)} heuristic finding(s) before relying on the report for a regulatory submission."
+            )
+        else:
+            actions.append(
+                "No heuristic finding fired on this window; record that the evidence set is transfer records only."
+            )
+        if exchange_roles:
+            actions.append(
+                f"Flag the {len(exchange_roles)} exchange candidate wallet(s) as compliance touchpoints in the case notes."
+            )
+        if bridge_roles:
+            actions.append(
+                f"Flag the {len(bridge_roles)} bridge candidate wallet(s) as cross-chain compliance touchpoints."
+            )
+        return actions
+
     def _defi_audit_report(
         self,
         graph: nx.DiGraph,
@@ -203,7 +357,7 @@ class UseCaseReportBuilder:
         if bridge_roles:
             highlights.append(f"{len(bridge_roles)} bridge candidate touchpoints detected for cross-chain review.")
         if anomalies:
-            highlights.append(f"{len(anomalies)} anomaly findings overlap the transfer graph.")
+            highlights.append(f"{len(anomalies)} findings overlap the transfer graph.")
         return UseCaseReport(
             profile="defi_audit",
             title="DeFi Protocol Auditing",
@@ -215,13 +369,13 @@ class UseCaseReportBuilder:
                 "graph_density": round(nx.density(graph), 6) if graph.number_of_nodes() > 1 else 0.0,
             },
             highlights=highlights,
-            recommended_actions=[
-                "Review high-confidence liquidity pool candidates for abnormal reserve movement.",
-                "Compare router candidates against known protocol deployments before audit sign-off.",
-                "Check exchange candidate wallets for custodial entry or exit points.",
-                "Escalate bridge candidate wallets for cross-chain validation.",
-                "Inspect anomaly paths that pass through protocol candidates.",
-            ],
+            recommended_actions=self._defi_actions(
+                defi_roles=defi_roles,
+                exchange_roles=exchange_roles,
+                bridge_roles=bridge_roles,
+                anomalies=anomalies,
+                events=events,
+            ),
             protocol_roles=defi_roles + exchange_roles + bridge_roles,
         )
 
@@ -231,11 +385,16 @@ class UseCaseReportBuilder:
         events: list[DecodedTransferEvent],
         anomalies: list[AnomalyFinding],
         roles: list[ProtocolRoleFinding],
+        *,
+        root_target: str | None = None,
+        partial_wallets: frozenset[str] = frozenset(),
     ) -> UseCaseReport:
         dispersal_roles = [role for role in roles if role.role in {"dispersal_hub", "collector_wallet"}]
         exchange_roles = [role for role in roles if role.role == "exchange_candidate"]
         bridge_roles = [role for role in roles if role.role == "bridge_candidate"]
-        ranked_candidates = self._rank_dispersal_candidates(graph, events, roles, anomalies)
+        ranked_candidates = self._rank_dispersal_candidates(
+            graph, events, roles, anomalies, root_target=root_target, partial_wallets=partial_wallets
+        )
         candidate_count = len(ranked_candidates) if ranked_candidates else len(dispersal_roles)
         blocks = [event.block_number for event in events]
         unique_recipients = {event.to_address for event in events}
@@ -269,13 +428,13 @@ class UseCaseReportBuilder:
                 "last_block": max(blocks) if blocks else None,
             },
             highlights=highlights,
-            recommended_actions=[
-                "Prioritize high-severity peeling and fan-out paths for exchange or bridge notifications.",
-                "Escalate any exchange candidate wallet that receives or sends the suspicious chain.",
-                "Inspect bridge candidate wallets for cross-chain exit points.",
-                "Export the report payload before widening the block range.",
-                "Increase max depth only after confirming the root address and initial dispersal path.",
-            ],
+            recommended_actions=self._incident_actions(
+                anomalies=anomalies,
+                exchange_roles=exchange_roles,
+                bridge_roles=bridge_roles,
+                ranked_candidates=ranked_candidates,
+                events=events,
+            ),
             protocol_roles=dispersal_roles + exchange_roles + bridge_roles,
             ranked_dispersal_candidates=ranked_candidates,
             report_version="1.1.0",
@@ -317,13 +476,12 @@ class UseCaseReportBuilder:
                 "graph_link_count": graph.number_of_edges(),
             },
             highlights=highlights,
-            recommended_actions=[
-                "Attach the exported JSON report to the case file with the RPC provider and block range.",
-                "Review warnings before relying on the report for regulatory submission.",
-                "Flag exchange candidate wallets as compliance touchpoints in the case notes.",
-                "Flag bridge candidate wallets as cross-chain compliance touchpoints.",
-                "Preserve transaction hashes and graph payload as reproducible evidence references.",
-            ],
+            recommended_actions=self._compliance_actions(
+                anomalies=anomalies,
+                exchange_roles=exchange_roles,
+                bridge_roles=bridge_roles,
+                events=events,
+            ),
             protocol_roles=roles,
         )
 
@@ -366,6 +524,9 @@ class UseCaseReportBuilder:
         events: list[DecodedTransferEvent],
         roles: list[ProtocolRoleFinding],
         anomalies: list[AnomalyFinding],
+        *,
+        root_target: str | None = None,
+        partial_wallets: frozenset[str] = frozenset(),
     ) -> list[RankedDispersalCandidate]:
         if not events or not graph.nodes:
             return []
@@ -376,13 +537,20 @@ class UseCaseReportBuilder:
         if not wallet_nodes:
             return []
 
-        root_address = events[0].from_address.lower()
-        if root_address not in [w.lower() for w in wallet_nodes]:
-            root_address = wallet_nodes[0].lower()
+        # The root is the address the caller asked about, not the sender of the
+        # first decoded event. When the traced wallet is the recipient of the
+        # first transfer, which is the ordinary shape of a scam case, the two
+        # differ: that sender is the counterparty, and ranking from it put the
+        # traced wallet in its own dispersal list and measured every hop from
+        # the wrong node.
+        root_address = (root_target or events[0].from_address).lower()
+        root_node_in_graph = next((w for w in wallet_nodes if w.lower() == root_address), None)
+        if root_node_in_graph is None:
+            root_node_in_graph = wallet_nodes[0]
+            root_address = root_node_in_graph.lower()
 
         undirected_g = graph.to_undirected()
         hop_distances: dict[str, int] = {}
-        root_node_in_graph = events[0].from_address if events[0].from_address in undirected_g else wallet_nodes[0]
 
         for w in wallet_nodes:
             w_lower = w.lower()
@@ -436,6 +604,7 @@ class UseCaseReportBuilder:
             ex_str = "; flagged as Exchange/Bridge Touchpoint" if is_ex else ""
             justification_detail = f"{formatted_val} routed in {hops} hop{'s' if hops > 1 else ''}{ex_str}"
 
+            is_partial = w_lower in partial_wallets
             scored_candidates.append({
                 "address": w,
                 "score": composite_score,
@@ -443,13 +612,20 @@ class UseCaseReportBuilder:
                 "hops": hops,
                 "is_exchange": is_ex,
                 "justification_detail": justification_detail,
+                "partial": is_partial,
+                "partial_note": PARTIAL_NOTE if is_partial else None,
             })
 
-        scored_candidates.sort(key=lambda x: (x["score"], x["total_value"], -x["hops"]), reverse=True)
+        # Value order, not risk order. This card sits next to the model's
+        # ranking, which is the list that ranks suspects; a second score printed
+        # beside it invited the reader to compare two different scales. The
+        # composite score stays in the payload for anything that reads it, but
+        # the list a person sees is the structural one: who received the value.
+        scored_candidates.sort(key=lambda x: (x["total_value"], x["score"], -x["hops"]), reverse=True)
 
         results: list[RankedDispersalCandidate] = []
         for idx, c in enumerate(scored_candidates[:15], start=1):
-            rank_justification = f"Rank {idx} — {c['justification_detail']}"
+            rank_justification = c["justification_detail"]
             results.append(
                 RankedDispersalCandidate(
                     address=c["address"],
@@ -459,6 +635,8 @@ class UseCaseReportBuilder:
                     hops=c["hops"],
                     is_exchange=c["is_exchange"],
                     justification=rank_justification,
+                    partial=c["partial"],
+                    partial_note=c["partial_note"],
                 )
             )
 

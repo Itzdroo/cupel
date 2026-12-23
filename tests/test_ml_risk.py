@@ -110,13 +110,53 @@ def test_engine_ranks_wallets_downstream_of_the_exit_hop() -> None:
     ranked = [row.address for row in assessment.ranking]
     # The exit hop is reported once, at the top of the assessment, not ranked again.
     assert HOP.lower() not in ranked
-    assert ranked[0] == LEAF_A.lower()
     assert VICTIM not in ranked
     assert EXCHANGE.lower() not in ranked
     assert TOKEN.lower() not in ranked
-    assert assessment.ranking[0].hops_from_exit_hop == 1
-    assert assessment.ranking[0].drivers
-    assert assessment.ranking[0].explanation
+    # Both leaves only receive inside this window, so neither carries a score.
+    # Ranking them would put the same low number on both and read as clearance.
+    assert ranked == []
+    assert {row.address for row in assessment.recipients} == {LEAF_A.lower(), LEAF_B.lower()}
+    assert "without a score" in assessment.note
+
+
+def test_a_single_receipt_is_listed_but_never_scored() -> None:
+    events = peeling_case()
+    graph = GraphConstructionFactory().build(events, max_depth=1)
+    assessment = MlRiskEngine().assess(
+        graph, events, [], target=VICTIM, exchange_addresses=frozenset({EXCHANGE})
+    )
+    assert assessment is not None
+    recipients = {row.address: row for row in assessment.recipients}
+    assert LEAF_A.lower() in recipients
+    leaf = recipients[LEAF_A.lower()]
+    assert leaf.received_from.lower() == HOP
+    assert leaf.amount == 95
+    assert leaf.token_symbol == "USDT"
+    assert leaf.block_number == 3
+    assert leaf.hops_from_exit_hop == 1
+
+
+def test_identical_scores_are_declared_in_the_note() -> None:
+    # Two wallets with the same shape - one receipt in, one equal-value send out
+    # - carry the same feature vector and therefore the same score. The note has
+    # to say the order among them is alphabetical rather than a ranking.
+    hop_a = "0x7777777777777777777777777777777777777777"
+    hop_b = "0x8888888888888888888888888888888888888888"
+    events = [
+        event(VICTIM, HOP, 200, 1),
+        event(HOP, hop_a, 100, 2),
+        event(HOP, hop_b, 100, 2, log_index=1),
+        event(hop_a, LEAF_A, 100, 3),
+        event(hop_b, LEAF_B, 100, 3, log_index=1),
+    ]
+    graph = GraphConstructionFactory().build(events, max_depth=1)
+    assessment = MlRiskEngine().assess(graph, events, [], target=VICTIM, profile="defi_audit")
+    assert assessment is not None
+    scores = [row.score for row in assessment.ranking]
+    assert len(scores) >= 2
+    assert len(set(scores)) < len(scores)
+    assert "alphabetical" in assessment.note
 
 
 def test_engine_survives_an_empty_case() -> None:
@@ -137,3 +177,57 @@ def test_root_is_scored_for_an_audit_profile_only() -> None:
 
     assert VICTIM.lower() not in [row.address for row in incident.ranking]
     assert VICTIM.lower() in [row.address for row in audit.ranking]
+
+
+def test_the_recipient_list_is_capped_and_the_total_is_kept() -> None:
+    # A depth-1 star on a busy chain is thousands of single-receipt wallets. The
+    # response carries a readable slice of them and the true count, not the lot.
+    from app.services.graph_builder import GraphConstructionFactory
+    from app.services.ml.engine import MAX_RECIPIENTS, MlRiskEngine
+
+    target = "0x" + "1" * 40
+    events = [event(target, "0x" + f"{i:040x}", 1.0 + i, 5) for i in range(1, MAX_RECIPIENTS + 10)]
+    graph = GraphConstructionFactory().build(events, max_depth=1)
+    assessment = MlRiskEngine().assess(graph, events, [], target=target, profile="defi_audit")
+    assert assessment is not None
+    assert len(assessment.recipients) == MAX_RECIPIENTS
+    # One of them is the exit hop, reported at the top rather than as a recipient.
+    assert assessment.recipients_total == len(events) - 1
+    assert "largest of" in assessment.note
+
+
+def test_a_tie_reports_the_wallets_in_it_not_the_rows_beyond_the_first() -> None:
+    from app.services.graph_builder import GraphConstructionFactory
+    from app.services.ml.engine import MlRiskEngine
+
+    siblings = ["0x" + c * 40 for c in ("7", "8", "9")]
+    leaves = ["0x" + c * 40 for c in ("a", "b", "c")]
+    events = [event(VICTIM, HOP, 200, 1)]
+    for index, sibling in enumerate(siblings):
+        events.append(event(HOP, sibling, 100, 2, log_index=index))
+        events.append(event(sibling, leaves[index], 100, 3, log_index=index))
+    graph = GraphConstructionFactory().build(events, max_depth=1)
+    assessment = MlRiskEngine().assess(graph, events, [], target=VICTIM, profile="defi_audit")
+    assert assessment is not None
+    scores = [row.score for row in assessment.ranking]
+    assert len(scores) == len(set(scores)) + 2, "three siblings must share one score"
+    # Three wallets are tied, in one group: not two, which is what counting the
+    # rows beyond the first of the group would give.
+    assert "3 wallet(s), in one group, share an identical score" in assessment.note
+
+
+def test_no_tie_means_no_tie_sentence() -> None:
+    from app.services.graph_builder import GraphConstructionFactory
+    from app.services.ml.engine import MlRiskEngine
+
+    hop_a, hop_b = "0x" + "7" * 40, "0x" + "8" * 40
+    events = [
+        event(VICTIM, hop_a, 100, 1),
+        event(VICTIM, hop_b, 37, 2),
+        event(hop_a, LEAF_A, 100, 3),
+        event(hop_b, LEAF_B, 37, 4),
+    ]
+    graph = GraphConstructionFactory().build(events, max_depth=1)
+    assessment = MlRiskEngine().assess(graph, events, [], target=VICTIM, profile="defi_audit")
+    assert assessment is not None
+    assert "share an identical score" not in assessment.note

@@ -9,6 +9,7 @@ const state = {
   positions: null,
   transform: null,
   legendDismissed: false,
+  sankeySummary: null,
   candidateListExpanded: false,
   selectedCandidate: null,
   svg: null,
@@ -39,6 +40,8 @@ const chainSelect = document.querySelector("#chain");
 const updatesForm = document.querySelector("#updates-form");
 const updatesStatus = document.querySelector("#updates-status");
 
+const chainMeta = new Map();
+
 async function loadChains() {
   try {
     const response = await fetch("/api/chains", { headers: { Accept: "application/json" } });
@@ -57,10 +60,75 @@ async function loadChains() {
       option.value = chain.key;
       option.textContent = chain.display_name;
       chainSelect.appendChild(option);
+      chainMeta.set(chain.key, chain);
+    }
+    applyChainHints(chainSelect.value);
+    chainSelect.addEventListener("change", () => applyChainHints(chainSelect.value));
+    const windowField = document.querySelector("#window");
+    if (windowField) {
+      windowField.addEventListener("input", () => renderWindowNote(chainMeta.get(chainSelect.value), windowField.value));
     }
   } catch (error) {
     // Keep the default Ethereum option when the chain list cannot be loaded.
   }
+}
+
+/**
+ * An address does not look the same on every chain, and neither does a block:
+ * two blocks is about 24s on Ethereum and about 6s on TRON. Both hints come
+ * from the chain registry so the form matches the chain that is selected.
+ */
+function applyChainHints(key) {
+  const chain = chainMeta.get(key);
+  if (!chain) {
+    return;
+  }
+  const targetInput = document.querySelector("#target");
+  if (targetInput) {
+    targetInput.placeholder = chain.address_hint || "0x...";
+    targetInput.minLength = chain.family === "tron" ? 34 : 42;
+  }
+  const windowInput = document.querySelector("#window");
+  // The window is a duration, so switching chain must not carry a block count
+  // across: two Ethereum blocks is 24 seconds, which is eight TRON blocks.
+  if (windowInput && chain.default_window_seconds != null) {
+    windowInput.value = String(chain.default_window_seconds);
+  }
+  renderWindowNote(chain, windowInput ? windowInput.value : null);
+}
+
+/**
+ * Say on the form when the chain cannot cover the window that was asked for.
+ *
+ * The detectors compare block numbers, so a duration becomes a block count, and
+ * a fast chain hits the cap: 24s is 2 blocks on Ethereum and 96 slots on
+ * Arbitrum, where the search stops at 60. A silently narrower window would mean
+ * the findings describe less time than the form says, so the form says it. The
+ * payload carries the same warning for anything reading the API.
+ */
+function renderWindowNote(chain, rawSeconds) {
+  const note = document.querySelector("#window-note");
+  if (!note || !chain) {
+    return;
+  }
+  const seconds = Number(rawSeconds);
+  const blockSeconds = Number(chain.block_seconds) || 12;
+  const cap = Number(chain.max_window_blocks) || 0;
+  const blocks = seconds > 0 ? Math.round(seconds / blockSeconds) : 0;
+  if (!cap || blocks <= cap) {
+    note.hidden = true;
+    note.textContent = "";
+    return;
+  }
+  const covered = Math.round(cap * blockSeconds * 10) / 10;
+  note.hidden = false;
+  note.textContent =
+    `${formatSeconds(seconds)} is ${blocks} blocks on ${chain.display_name || chain.key}; ` +
+    `the search stops at ${cap} blocks, so the findings cover ${formatSeconds(covered)}.`;
+}
+
+function formatSeconds(value) {
+  return Number.isInteger(value) ? `${value}s` : `${value.toFixed(1)}s`;
 }
 
 loadChains();
@@ -238,8 +306,8 @@ async function fetchAnalysis() {
 function renderPayload(payload) {
   renderStats(payload);
   renderMlRisk(payload.ml_risk);
-  renderReport(payload.report);
-  renderFindings(payload.anomalies || []);
+  renderReport(payload);
+  renderFindings(payload.anomalies || [], payload.rule_outcomes || []);
   renderWarnings(payload.metadata?.warnings || []);
   renderChart(payload);
 }
@@ -261,10 +329,13 @@ function renderGraphBanner(payload) {
   const title = document.createElement("strong");
   title.textContent = payload.report?.title || "Graph";
 
+  const sankeySummary = state.mode === "sankey" ? state.sankeySummary : null;
   const focusBtn = document.createElement("button");
   focusBtn.type = "button";
   focusBtn.className = "focus-control";
-  focusBtn.textContent = `Focus: root + ${state.focusDepth} hop${state.focusDepth === 1 ? "" : "s"} \u00b7 ${shownWallets} of ${totalWallets} wallets`;
+  focusBtn.textContent = sankeySummary
+    ? `Sankey: ${sankeySummary.drawn} wallets drawn \u00b7 ${sankeySummary.grouped} grouped \u00b7 ${totalWallets} in the case`
+    : `Focus: root + ${state.focusDepth} hop${state.focusDepth === 1 ? "" : "s"} \u00b7 ${shownWallets} of ${totalWallets} wallets`;
   focusBtn.title = "Click a wallet to open its neighbours. Click here to fold the graph back to the default focus.";
   focusBtn.addEventListener("click", () => resetFocus());
 
@@ -276,8 +347,41 @@ function renderGraphBanner(payload) {
       ? ` Blocks ${metadata.from_block}-${metadata.to_block}, ${timelineStart || "start"} to ${timelineEnd || "end"}.`
       : "";
   const openedText = opened && opened < 10 ? ` ${opened} wallet${opened === 1 ? "" : "s"} opened by hand.` : "";
-  summary.textContent = `${payload.report?.summary || "No summary available."}${timelineText} Click a wallet to open its neighbours.${openedText}`;
+  const groupingText = sankeySummary
+    ? ` Sankey draws flow downstream of the root: ${sankeySummary.drawn} wallets drawn, ${sankeySummary.grouped} grouped into labelled buckets${
+        sankeySummary.undrawn ? `, ${sankeySummary.undrawn} wallets that only send into the first hop are drawn in Node Link` : ""
+      }.`
+    : "";
+  summary.textContent = `${payload.report?.summary || "No summary available."}${timelineText} Click a wallet to open its neighbours.${openedText}${groupingText}`;
   graphBanner.append(titleRow, summary);
+}
+
+/**
+ * The model note, with the fallback-source sentence where it belongs.
+ *
+ * history_fallback_note is the payload's own sentence, rendered verbatim: the ML
+ * side owns the wording and the count, the page owns where it appears. It goes
+ * directly after the wider-history sentence, because one says these scores rest
+ * on wider history and the other says most of them rest on a different provider
+ * than the rest of the list. Apart, the first reads as if every score came from
+ * one source, which is the thing the second exists to qualify.
+ */
+function mlNoteText(ml) {
+  const withFallback = mlNoteWithFallback(ml);
+  const retried = ml.history_retry_note;
+  if (!retried) return withFallback;
+  return withFallback ? `${withFallback} ${retried}` : retried;
+}
+
+function mlNoteWithFallback(ml) {
+  const note = String(ml.note || "");
+  const fallback = ml.history_fallback_note;
+  if (!fallback) return note;
+  const anchor = "were scored on their wider fetched history";
+  const at = note.indexOf(anchor);
+  const end = at === -1 ? -1 : note.indexOf(".", at);
+  if (end === -1) return note ? `${note} ${fallback}` : fallback;
+  return `${note.slice(0, end + 1)} ${fallback}${note.slice(end + 1)}`;
 }
 
 function renderMlRisk(ml) {
@@ -285,7 +389,8 @@ function renderMlRisk(ml) {
   const hopBox = document.querySelector("#ml-exit-hop");
   const list = document.querySelector("#ml-ranking");
   const note = document.querySelector("#ml-note");
-  if (!panel || !hopBox || !list || !note) return;
+  const caveat = document.querySelector("#ml-caveat");
+  if (!panel || !hopBox || !list || !note || !caveat) return;
 
   if (!ml) {
     panel.hidden = true;
@@ -313,8 +418,49 @@ function renderMlRisk(ml) {
     hopBox.append(empty);
   }
 
+  caveat.textContent = ml.window_only_note || "";
+  caveat.hidden = !ml.window_only_note;
+
   list.replaceChildren(...(ml.ranking || []).map(renderRankRow));
-  note.textContent = `Ranking signal, not a probability. ${ml.note}`;
+  const recipients = ml.recipients || [];
+  if (recipients.length) {
+    const heading = document.createElement("li");
+    heading.className = "rank-heading";
+    const total = ml.recipients_total || recipients.length;
+    const shown = total > recipients.length ? ` (${recipients.length} largest of ${total})` : "";
+    heading.textContent = `${total} wallet(s) received and did nothing else, so they carry no score${shown}`;
+    list.append(heading, ...recipients.map(renderRecipientRow));
+  }
+  note.textContent = `Ranking signal, not a probability. ${mlNoteText(ml)}`;
+}
+
+function renderRecipientRow(row) {
+  const item = document.createElement("li");
+  item.className = "rank-row rank-recipient";
+
+  const badge = document.createElement("span");
+  badge.className = "rank-index";
+  badge.textContent = "--";
+
+  const body = document.createElement("div");
+  body.className = "rank-body";
+  const address = document.createElement("code");
+  address.className = "rank-address";
+  address.textContent = shortAddress(row.address);
+  address.title = row.address;
+  const meta = document.createElement("span");
+  meta.className = "rank-meta";
+  const hops = row.hops_from_exit_hop
+    ? ` \u00b7 ${row.hops_from_exit_hop} hop${row.hops_from_exit_hop > 1 ? "s" : ""} from exit`
+    : "";
+  meta.textContent = `received ${formatAmount(row.amount)} ${row.token_symbol} at block ${row.block_number}${hops}`;
+  const why = document.createElement("span");
+  why.className = "rank-drivers";
+  why.textContent = "received only, not scored";
+  body.append(address, meta, why);
+
+  item.append(badge, body);
+  return item;
 }
 
 function renderRankRow(row) {
@@ -388,7 +534,165 @@ function formatDriverValue(driver) {
   return Number(driver.value).toLocaleString(undefined, { maximumFractionDigits: 2 });
 }
 
-function renderReport(report) {
+/**
+ * The partial note, with the fact first.
+ *
+ * The sentence is accurate and it names both causes, but on its own it reads as
+ * a caption under the number: italic grey, last word "partial". A reader takes
+ * "$207,545.11 routed in 1 hop" and stops. The tag puts the qualification before
+ * the sentence, in the accent the page already uses for a qualified result.
+ */
+function partialNote(note) {
+  const text = note || "Computed from partial transfer data.";
+  return `<span class="partial-tag">Partial</span>${escapeHtml(text)}`;
+}
+
+/**
+ * What this trace cannot prove, in the words an investigator would use.
+ *
+ * Coverage, conservation and forward attribution were computed on every case and
+ * shipped in the payload while the page showed none of them, so the caveats the
+ * product is built on were invisible to the person reading the case. The three
+ * answers belong together: what the fetch never reached, which wallet totals do
+ * not reconcile, and how much of the value is placed on a specific transfer.
+ *
+ * One function feeds the report card, the JSON export and the printed report, so
+ * the three cannot drift apart. Every line is a plain statement of a limit, and
+ * a case with nothing to declare says so rather than staying silent.
+ */
+function provenanceLines(payload) {
+  const lines = [];
+  const coverage = payload.coverage || null;
+  const conservation = payload.conservation || null;
+  const trail = payload.trail || null;
+
+  // A token whose symbol could not be read is reported by the client as a
+  // TKN- placeholder. That is a debugging handle, not a word to put in a
+  // sentence an investigator reads, so it becomes plain "tokens".
+  const tokenLabel = (symbol) => {
+    const text = String(symbol || "");
+    return !text || text.startsWith("TKN-") ? "tokens" : text;
+  };
+
+  if (coverage) {
+    const seen = Number(coverage.wallets_discovered) || 0;
+    const unqueried = Number(coverage.wallets_not_queried) || 0;
+    const share = Number(coverage.inflow_from_unqueried_share) || 0;
+    if (unqueried > 0) {
+      const percent = Math.round(share * 100);
+      lines.push(
+        `${unqueried} of the ${seen} wallets this trace saw were never fetched, so nothing below them is proven.` +
+          (percent > 0 ? ` ${percent}% of what arrived at the traced wallet came from wallets we did not read.` : ""),
+      );
+    } else if (seen) {
+      lines.push(`All ${seen} wallets this trace saw were fetched.`);
+    }
+    // By wallet, not by record. One wallet that hits both the page budget and the
+    // row cap leaves two records, which is right as a record and wrong as a
+    // count: a person would say one wallet. The reasons stay on the records.
+    const truncatedByWallet = new Map();
+    (coverage.truncated || []).forEach((row) => {
+      const key = String(row.address || "").toLowerCase();
+      const reasons = truncatedByWallet.get(key) || { address: row.address, reasons: [] };
+      if (row.reason && !reasons.reasons.includes(row.reason)) reasons.reasons.push(row.reason);
+      truncatedByWallet.set(key, reasons);
+    });
+    if (truncatedByWallet.size) {
+      const wallets = [...truncatedByWallet.values()];
+      const named = wallets.slice(0, 3).map((row) => shortAddress(row.address)).join(", ");
+      lines.push(
+        `${wallets.length} wallet(s) had their transfer list cut at the row or page budget, so their totals are partial: ` +
+          `${named}${wallets.length > 3 ? `, and ${wallets.length - 3} more.` : "."}`,
+      );
+    }
+  }
+
+  if (conservation) {
+    const token = tokenLabel(conservation.token_symbol);
+    const needing = Number(conservation.wallets_needing_opening_balance) || 0;
+    const lookups = Number(conservation.balance_lookups) || 0;
+    const unexplained = conservation.unexplained_wallets || [];
+    if (needing > 0 && !lookups) {
+      lines.push(
+        `${needing} wallet(s) move out more ${token} than the transfers we saw bring in. Their balance before the window ` +
+          "is not read on this chain, so their conservation is unknown rather than broken.",
+      );
+    }
+    if (unexplained.length) {
+      const named = unexplained.slice(0, 3).map((address) => shortAddress(address)).join(", ");
+      lines.push(
+        `${unexplained.length} wallet(s) still move out more than their opening balance plus inflow explains: ` +
+          `${named}${unexplained.length > 3 ? `, and ${unexplained.length - 3} more.` : "."}`,
+      );
+    }
+    if (!needing && !unexplained.length) {
+      lines.push(`Every wallet's inflow and outflow reconcile for ${token}, the token carrying most of this case.`);
+    }
+  }
+
+  if (trail) {
+    const hops = (trail.hops || []).length;
+    const rootOutflow = Number(trail.root_outflow) || 0;
+    const attributed = Number(trail.attributed_value) || 0;
+    // The trail walks one token at a time, so every sentence about it names the
+    // token it walked. A token whose symbol could not be read arrives as a TKN-
+    // placeholder, which is a debugging handle, so it is described instead.
+    const symbol = String(trail.token_symbol || "");
+    const named = Boolean(symbol) && !symbol.startsWith("TKN-");
+    const followed = named ? symbol : "the token carrying most of this case";
+    const transferNoun = named ? `${symbol} transfer` : "transfer of it";
+
+    if (hops && rootOutflow > 0) {
+      lines.push(
+        `Following ${followed}, ${formatAmount(attributed)} of the ${formatAmount(rootOutflow)} that left the traced wallet is ` +
+          `placed on a specific transfer, ${trail.attributed_depth} hop(s) out. The rest stops at an earlier hop or is still sitting in a wallet.`,
+      );
+    } else if (!hops && !rootOutflow) {
+      lines.push(
+        `The trail follows one token at a time. It followed ${followed}, and no ${transferNoun} out of the traced wallet in this ` +
+          `window was above its dust threshold of ${formatAmount(trail.dust_threshold)}, so it placed nothing.`,
+      );
+    } else if (!hops) {
+      lines.push(
+        `Following ${followed}, no payout out of the traced wallet could be linked to the inflow that funded it.`,
+      );
+    }
+
+    // What the wallet moved in tokens the trail did not follow. Without this the
+    // line above reads as "the wallet sent nothing", which is what it claimed on
+    // a case whose only outflows were twelve NFTs: the walk cannot see them, and
+    // saying which value sits outside it is the more useful fact.
+    const others = (trail.other_outflows || []).filter(
+      (row) => String(row.token_symbol || "").toLowerCase() !== symbol.toLowerCase(),
+    );
+    if (others.length) {
+      const described = others
+        .slice(0, 3)
+        .map((row) => {
+          const nft =
+            row.asset_standard === "ERC721" ? " (ERC-721, each counted as one rather than as an amount)" : "";
+          return `${row.transfer_count} ${row.token_symbol} transfer(s)${nft}`;
+        })
+        .join(", ");
+      lines.push(
+        `The traced wallet also moved ${described} out of it in this window, which the walk did not follow, so the line ` +
+          "above says nothing about where that value went.",
+      );
+    }
+    const dust = (trail.dust_links || []).length;
+    if (dust) {
+      lines.push(
+        `${dust} dust transfer(s) landed within seconds of a large payout from the same wallet. They carry no value worth ` +
+          "tracing, but they tie the tagged address to that payout.",
+      );
+    }
+  }
+
+  return lines;
+}
+
+function renderReport(payload) {
+  const report = payload?.report;
   if (!report) {
     reportPanel.className = "report-panel muted";
     reportPanel.textContent = "None";
@@ -416,7 +720,7 @@ function renderReport(report) {
       metric.title = "Click to toggle ranked candidate list";
       metric.addEventListener("click", () => {
         state.candidateListExpanded = !state.candidateListExpanded;
-        renderReport(report);
+        renderReport(payload);
       });
     }
 
@@ -447,16 +751,25 @@ function renderReport(report) {
     const candidateContainer = document.createElement("div");
     candidateContainer.className = "dispersal-list-container";
 
+    // The model's ranking above answers "who is next". This list answers "where
+    // did the value go", in value order. Printing a second percentage beside the
+    // model's score made two different scales look comparable, so this one shows
+    // no score and no rank badge, and says what it is.
+    const note = document.createElement("p");
+    note.className = "dispersal-note";
+    note.textContent =
+      "Where the value went, in value order: what each wallet received or routed, how many hops from the traced wallet, and whether it touches an exchange or a bridge. This is a structural list, not a risk ranking.";
+    candidateContainer.append(note);
+
     report.ranked_dispersal_candidates.forEach((cand) => {
       const card = document.createElement("div");
       card.className = `candidate-card ${cand.is_exchange ? "exchange" : ""}`;
       card.innerHTML = `
-        <div class="candidate-rank-badge">${cand.rank}</div>
         <div class="candidate-info">
           <div class="candidate-addr">${formatAddress(cand.address)}</div>
           <div class="candidate-justification">${escapeHtml(cand.justification)}</div>
+          ${cand.partial ? `<div class="finding-partial">${partialNote(cand.partial_note)}</div>` : ""}
         </div>
-        <div class="candidate-score-badge">${Math.round(cand.score * 100)}% Score</div>
       `;
 
       card.addEventListener("click", () => {
@@ -471,6 +784,25 @@ function renderReport(report) {
   }
 
   reportPanel.append(highlights, actions);
+
+  // The caveats sit at the end of the card, after the findings and the actions,
+  // so they never push a real finding down the page. They are a plain list
+  // rather than a warning banner: on most cases one or two of them are true, and
+  // a case with nothing to declare still says what was checked.
+  const provenance = provenanceLines(payload);
+  if (provenance.length) {
+    const block = document.createElement("div");
+    block.className = "provenance";
+    const heading = document.createElement("strong");
+    heading.textContent = "What this trace does not prove";
+    block.append(heading);
+    provenance.forEach((line) => {
+      const item = document.createElement("p");
+      item.textContent = line;
+      block.append(item);
+    });
+    reportPanel.append(block);
+  }
 }
 
 function renderStats(payload) {
@@ -492,27 +824,75 @@ function renderStats(payload) {
   }));
 }
 
-function renderFindings(findings) {
+function renderFindings(findings, outcomes = []) {
   const unique = dedupeFindings(findings);
+  const declined = (outcomes || []).filter((outcome) => !outcome.findings && outcome.note);
+
   if (!unique.length) {
     anomalyList.className = "finding-list muted";
-    anomalyList.textContent = "None";
+    // An empty panel that looks the same as a clean case is the worst output
+    // this tool can give, so say what each rule saw and why it declined.
+    if (!declined.length) {
+      anomalyList.textContent = "None";
+      return;
+    }
+    anomalyList.replaceChildren(declinedRules(declined));
     return;
   }
+
   anomalyList.className = "finding-list";
-  anomalyList.replaceChildren(...unique.map((finding) => {
+  const items = unique.map(findingItem);
+  // The rules that ran and declined are most useful on a case that found
+  // something: they say what else was nearly there, and what would have been
+  // reported under a different window. They sit below the findings and quieter,
+  // so a real finding still leads.
+  if (declined.length) {
+    items.push(declinedRules(declined));
+  }
+  anomalyList.replaceChildren(...items);
+}
+
+function findingItem(finding) {
+  const item = document.createElement("article");
+  item.className = `finding ${finding.severity}`;
+  const title = document.createElement("strong");
+  const wallet = finding.node ? ` - ${shortAddress(finding.node)}` : "";
+  title.textContent = `${titleCase(finding.type)} - ${finding.severity}${wallet}`;
+  const description = document.createElement("div");
+  description.textContent = finding.description;
+  const path = document.createElement("code");
+  path.textContent = finding.path?.length ? finding.path.join(" -> ") : finding.node || "";
+  item.append(title, description, path);
+  if (finding.partial) {
+    const partial = document.createElement("div");
+    partial.className = "finding-partial";
+    // Same tag, same place, on the finding and on the value card: the page
+    // teaches one signal for "this total came from a cut list", so a reader who
+    // learns it on a finding reads it on the card without being told again.
+    partial.innerHTML = partialNote(finding.partial_note);
+    item.append(partial);
+  }
+  return item;
+}
+
+/** The rules that ran and produced nothing, with the condition that stopped them. */
+function declinedRules(declined) {
+  const section = document.createElement("section");
+  section.className = "declined-rules";
+  const heading = document.createElement("h3");
+  heading.textContent = "Also checked, no finding";
+  section.append(heading);
+  declined.forEach((outcome) => {
     const item = document.createElement("article");
-    item.className = `finding ${finding.severity}`;
+    item.className = "declined-rule";
     const title = document.createElement("strong");
-    const wallet = finding.node ? ` - ${shortAddress(finding.node)}` : "";
-    title.textContent = `${titleCase(finding.type)} - ${finding.severity}${wallet}`;
-    const description = document.createElement("div");
-    description.textContent = finding.description;
-    const path = document.createElement("code");
-    path.textContent = finding.path?.length ? finding.path.join(" -> ") : finding.node || "";
-    item.append(title, description, path);
-    return item;
-  }));
+    title.textContent = titleCase(outcome.rule);
+    const why = document.createElement("div");
+    why.textContent = outcome.note;
+    item.append(title, why);
+    section.append(item);
+  });
+  return section;
 }
 
 function renderWarnings(warnings) {
@@ -713,6 +1093,7 @@ function isVenueNode(node) {
 }
 
 function nodeRoleClass(node) {
+  if (node.isBucket) return "role-bucket";
   if (node.isExit) return "role-exit";
   if (node.isRoot) return "role-root";
   if (node.isFinding) return "role-finding";
@@ -721,10 +1102,11 @@ function nodeRoleClass(node) {
 }
 
 function labelsByDefault(node) {
-  return Boolean(node.isRoot || node.isExit || node.isFinding || node.rank) || node.id === state.selected;
+  return Boolean(node.isRoot || node.isExit || node.isFinding || node.rank || node.isBucket) || node.id === state.selected;
 }
 
 function nodeLabelText(node) {
+  if (node.isBucket) return `${node.memberCount} wallets`;
   const address = shortAddress(node.rawId || node.id);
   if (node.isExit) return `exit hop \u00b7 ${address}`;
   if (node.isRoot) return `root \u00b7 ${address}`;
@@ -947,6 +1329,7 @@ function addFlowMarker(svg) {
 }
 
 function renderNodeLink(graph, visible, animate) {
+  state.sankeySummary = null;
   const visibleNodes = graph.nodes.filter((node) => visible.has(node.id));
   fitChartHeight(visibleNodes, Math.max(320, Math.floor(chart.getBoundingClientRect().width || 640)));
   const { width, height } = chartSize();
@@ -1061,27 +1444,222 @@ function renderNodeLink(graph, visible, animate) {
   }
 }
 
+// A Sankey only carries flow that moves downstream, so this view draws the
+// root's forward flow and groups the tail of every layer into one labelled
+// bucket. Two things make a real case unreadable otherwise: a wallet that only
+// receives a few hundred dust deposits (a fan-in the Sankey cannot draw, which
+// also stretched one node to the full height of the chart) and a layer of 400
+// wallets that each drew a one-pixel bar. The budget keeps the busiest layer
+// at nine drawn wallets plus a bucket that says how many wallets it stands for.
+const SANKEY_LAYER_BUDGET = 9;
+const SANKEY_BUCKET_PREFIX = "group:";
+// A traced case spans five orders of magnitude: 3 USDT of dust next to a hub
+// that moves half a million in the same window. A linear band makes every
+// small flow invisible, so the drawing uses the square root of the value and
+// every tooltip keeps the exact amount. The legend says so.
+function sankeyScale(value) {
+  return Math.sqrt(Math.max(0, Number(value) || 0));
+}
+
+function sankeyView(graph, visible) {
+  const forward = [];
+  graph.edges.forEach((edge) => {
+    const from = graph.byId.get(edge.source);
+    const to = graph.byId.get(edge.target);
+    if (!from || !to || !visible.has(from.id) || !visible.has(to.id)) return;
+    if (to.hops === from.hops + 1) forward.push({ edge, from, to });
+  });
+
+  const inflow = new Map();
+  const outflow = new Map();
+  forward.forEach(({ edge, from, to }) => {
+    inflow.set(to.id, (inflow.get(to.id) || 0) + edge.value);
+    outflow.set(from.id, (outflow.get(from.id) || 0) + edge.value);
+  });
+  const weight = (id) => Math.max(inflow.get(id) || 0, outflow.get(id) || 0);
+
+  const inDag = new Set();
+  forward.forEach(({ from, to }) => {
+    inDag.add(from.id);
+    inDag.add(to.id);
+  });
+
+  // The root, the exit hop, the rule findings and the top-ranked wallets are
+  // the reason the graph exists, so they are drawn first together with the
+  // path that reaches them; the rest of each layer is filled by value moved.
+  const keep = new Set();
+  const rootId = graph.meta?.root;
+  if (rootId && inDag.has(rootId)) keep.add(rootId);
+  const addWithPath = (id) => {
+    let cursor = id;
+    let guard = 0;
+    while (cursor && !keep.has(cursor) && guard < 40) {
+      keep.add(cursor);
+      cursor = graph.parents.get(cursor);
+      guard += 1;
+    }
+  };
+  graph.nodes
+    .filter((node) => inDag.has(node.id) && (node.isExit || node.isFinding || (node.rank && node.rank <= 5)))
+    .forEach((node) => addWithPath(node.id));
+
+  const opened = new Set();
+  graph.nodes.forEach((node) => {
+    if (!inDag.has(node.id)) return;
+    if (!state.expanded.has(node.id) && state.selected !== node.id) return;
+    opened.add(node.id);
+    (graph.adjacency.get(node.id) || []).forEach((neighbour) => opened.add(neighbour));
+  });
+  graph.nodes.filter((node) => opened.has(node.id) && inDag.has(node.id)).forEach((node) => addWithPath(node.id));
+
+  const layers = d3.group(graph.nodes.filter((node) => inDag.has(node.id)), (node) => node.hops);
+  Array.from(layers.keys())
+    .sort((a, b) => a - b)
+    .forEach((hop) => {
+      const ranked = layers
+        .get(hop)
+        .slice()
+        .sort((a, b) => Number(opened.has(b.id)) - Number(opened.has(a.id)) || weight(b.id) - weight(a.id));
+      let drawn = ranked.filter((node) => keep.has(node.id)).length;
+      for (const node of ranked) {
+        if (drawn >= SANKEY_LAYER_BUDGET) break;
+        if (keep.has(node.id)) continue;
+        keep.add(node.id);
+        drawn += 1;
+      }
+    });
+
+  const groups = new Map();
+  graph.nodes.forEach((node) => {
+    if (!inDag.has(node.id) || keep.has(node.id)) return;
+    const bucket = groups.get(node.hops) || { hop: node.hops, members: [] };
+    bucket.members.push(node);
+    groups.set(node.hops, bucket);
+  });
+
+  const idFor = (id, hops) => (keep.has(id) ? id : `${SANKEY_BUCKET_PREFIX}${hops}`);
+
+  const linkMap = new Map();
+  forward.forEach(({ edge, from, to }) => {
+    const sourceId = idFor(from.id, from.hops);
+    const targetId = idFor(to.id, to.hops);
+    if (sourceId === targetId) return;
+    const key = `${sourceId}|${targetId}`;
+    const existing = linkMap.get(key);
+    if (existing) {
+      existing.value += edge.value;
+      existing.count += edge.count || 1;
+      if (edge.txHashes?.length) existing.txHashes.push(...edge.txHashes);
+      return;
+    }
+    linkMap.set(key, {
+      source: sourceId,
+      target: targetId,
+      value: edge.value,
+      amount: edge.value,
+      count: edge.count || 1,
+      txHashes: edge.txHashes ? [...edge.txHashes] : [],
+      token: edge.token || "",
+    });
+  });
+  const links = Array.from(linkMap.values()).map((link) => ({ ...link, value: sankeyScale(link.amount) }));
+  const used = new Set();
+  links.forEach((link) => {
+    used.add(link.source);
+    used.add(link.target);
+  });
+
+  const nodes = graph.nodes.filter((node) => keep.has(node.id) && used.has(node.id)).map((node) => ({ ...node }));
+  groups.forEach((bucket) => {
+    const id = `${SANKEY_BUCKET_PREFIX}${bucket.hop}`;
+    if (!used.has(id)) return;
+    const members = bucket.members.slice().sort((a, b) => weight(b.id) - weight(a.id));
+    nodes.push({
+      id,
+      rawId: id,
+      label: `${members.length} wallets`,
+      hops: bucket.hop,
+      isBucket: true,
+      memberCount: members.length,
+      members,
+      total_in: members.reduce((sum, member) => sum + (Number(member.total_in) || 0), 0),
+      total_out: members.reduce((sum, member) => sum + (Number(member.total_out) || 0), 0),
+      value: members.reduce((sum, member) => sum + weight(member.id), 0),
+      role: null,
+      tags: [],
+      risk_score: 0,
+      isRoot: false,
+      isExit: false,
+      isFinding: false,
+      rank: null,
+    });
+  });
+
+  // A drawn wallet can still have inbound transfers from wallets that are not
+  // drawn: money moving back into the first hop, which a left-to-right Sankey
+  // has nowhere to put. It is counted and named on the node rather than lost.
+  const drawnIds = new Set(nodes.map((node) => node.id));
+  const hiddenIn = new Map();
+  graph.edges.forEach((edge) => {
+    const from = graph.byId.get(edge.source);
+    const to = graph.byId.get(edge.target);
+    if (!from || !to || !visible.has(from.id) || !visible.has(to.id)) return;
+    if (!drawnIds.has(to.id) || drawnIds.has(from.id)) return;
+    const entry = hiddenIn.get(to.id) || { transfers: 0, wallets: new Set() };
+    entry.transfers += edge.count || 1;
+    entry.wallets.add(from.id);
+    hiddenIn.set(to.id, entry);
+  });
+  nodes.forEach((node) => {
+    if (node.isBucket) {
+      const top = node.members.slice(0, 3).map((member) => shortAddress(member.rawId || member.id));
+      node.sankeyNote = `Grouped: ${node.memberCount} wallets, ${formatAmount(node.value)} moved${
+        top.length ? `, largest ${top.join(", ")}` : ""
+      }`;
+      return;
+    }
+    const hidden = hiddenIn.get(node.id);
+    if (!hidden) return;
+    node.sankeyNote = `${hidden.transfers} transfer${hidden.transfers === 1 ? "" : "s"} in from ${hidden.wallets.size} wallet${
+      hidden.wallets.size === 1 ? "" : "s"
+    } not drawn here (see Node Link)`;
+  });
+
+  const undrawn = graph.nodes.filter((node) => visible.has(node.id) && !inDag.has(node.id));
+  return {
+    nodes,
+    links,
+    rooted: Boolean(rootId && inDag.has(rootId)),
+    drawn: nodes.filter((node) => !node.isBucket).length,
+    grouped: nodes.filter((node) => node.isBucket).reduce((sum, node) => sum + node.memberCount, 0),
+    undrawn: undrawn.length,
+    total: graph.nodes.length,
+  };
+}
+
 function renderSankey(graph, visible, animate) {
   chart.style.height = "";
   chart.style.minHeight = "";
   const { width, height } = chartSize();
-  const { svg, viewport } = resetSvg(width, height);
+  const view = sankeyView(graph, visible);
+  state.sankeySummary = view;
 
-  const nodes = graph.nodes.filter((node) => visible.has(node.id)).map((node) => ({ ...node }));
-  const index = new Map(nodes.map((node, position) => [node.id, position]));
-  const links = [];
-  graph.edges.forEach((edge) => {
-    if (!visible.has(edge.source) || !visible.has(edge.target)) return;
-    const from = graph.byId.get(edge.source);
-    const to = graph.byId.get(edge.target);
-    if (!from || !to || to.hops <= from.hops) return;
-    links.push({ ...edge, source: index.get(edge.source), target: index.get(edge.target), value: Math.max(edge.value, 1e-9) });
-  });
-
-  if (!links.length || nodes.length < 2) {
+  // Without a root in the forward flow there is nothing to lay out left to
+  // right, so the node-link view draws the case instead.
+  if (!view.rooted || !view.links.length || view.nodes.length < 2) {
     renderNodeLink(graph, visible, animate);
     return;
   }
+
+  const { svg, viewport } = resetSvg(width, height);
+  const nodes = view.nodes;
+  const index = new Map(nodes.map((node, position) => [node.id, position]));
+  const links = view.links.map((link) => ({
+    ...link,
+    source: index.get(link.source),
+    target: index.get(link.target),
+    value: Math.max(link.value, 1e-9),
+  }));
 
   let laid;
   try {
@@ -1103,6 +1681,7 @@ function renderSankey(graph, visible, animate) {
   const opacityScale = d3.scaleSqrt().domain([0, maxValue]).range([0.2, 0.85]);
   const position = new Map();
   laid.nodes.forEach((node) => {
+    node.r = 6;
     position.set(node.id, { x: (node.x0 + node.x1) / 2, y: (node.y0 + node.y1) / 2, r: 6 });
   });
   state.positions = position;
@@ -1147,10 +1726,11 @@ function renderSankey(graph, visible, animate) {
     .text(nodeLabelText);
 
   node.append("title").text(nodeTooltip);
-  placeDefaultLabels(node, position);
+  placeSankeyLabels(node, width);
 
   node.on("click", (event, item) => {
     event.stopPropagation();
+    if (item.isBucket) return;
     toggleWalletFocus(item.id);
   });
 
@@ -1167,6 +1747,40 @@ function renderSankey(graph, visible, animate) {
 
     link.attr("stroke-opacity", 0).transition().duration(520).ease(d3.easeCubicOut).attr("stroke-opacity", (item) => opacityScale(item.value));
   }
+}
+
+// Sankey labels sit beside their bar, so they only collide vertically: keep the
+// important ones in priority order and drop the rest rather than stack text.
+function placeSankeyLabels(selection, width) {
+  const priority = (node) => {
+    if (node.isRoot) return 0;
+    if (node.isExit) return 1;
+    if (node.rank) return 1 + node.rank;
+    if (node.isBucket) return 8;
+    if (node.isFinding) return 9;
+    return 20;
+  };
+  const placed = [];
+  selection
+    .sort((a, b) => priority(a) - priority(b))
+    .each(function (item) {
+      const label = d3.select(this).select(".node-label");
+      const text = label.text() || "";
+      const anchor = label.attr("text-anchor");
+      const x = Number(label.attr("x"));
+      const y = Number(label.attr("y"));
+      const labelWidth = text.length * 5.7;
+      const left = anchor === "end" ? x - labelWidth : x;
+      const box = { left, right: left + labelWidth, top: y - 7, bottom: y + 6 };
+      const inside = box.left > 2 && box.right < width - 2;
+      const clash = placed.some((other) => box.left < other.right && other.left < box.right && box.top < other.bottom && other.top < box.bottom);
+      if (!inside || clash) {
+        label.classed("is-shown", false);
+        return;
+      }
+      placed.push(box);
+      label.classed("is-shown", true);
+    });
 }
 
 function toggleWalletFocus(id) {
@@ -1205,7 +1819,16 @@ function renderLegendOverlay() {
     <div class="legend-item"><span class="legend-dot role-finding"></span> Rule finding</div>
     <div class="legend-item"><span class="legend-dot role-venue"></span> Exchange / bridge</div>
     <div class="legend-item"><span class="legend-dot role-plain"></span> Wallet</div>
-    <div class="legend-item legend-line"><span></span> width and opacity = value moved</div>
+    ${
+      state.mode === "sankey" && state.sankeySummary
+        ? '<div class="legend-item"><span class="legend-dot role-bucket"></span> Grouped wallets (count on the label)</div>'
+        : ""
+    }
+    <div class="legend-item legend-line"><span></span> ${
+      state.mode === "sankey"
+        ? "band width = square root of value moved, exact amount on hover"
+        : "width and opacity = value moved"
+    }</div>
   `;
 
   legend.querySelector(".graph-legend-close").addEventListener("click", () => {
@@ -1275,7 +1898,7 @@ function chartSize() {
 function linkTooltip(edge) {
   const tx = edge.txHashes?.length ? edge.txHashes.slice(0, 5).join("\n") : "";
   const token = edge.token ? `${edge.token} ` : "";
-  return `${token}${formatAmount(edge.value)}\nTransfers: ${edge.count}${tx ? `\n${tx}` : ""}`;
+  return `${token}${formatAmount(edge.amount ?? edge.value)}\nTransfers: ${edge.count}${tx ? `\n${tx}` : ""}`;
 }
 
 function nodeTooltip(item) {
@@ -1283,7 +1906,13 @@ function nodeTooltip(item) {
   const risk = item.risk_score ? `\nRisk: ${Math.round(item.risk_score * 100)}%` : "";
   const subtitle = item.subtitle ? `\n${item.subtitle}` : "";
   const hint = item.report_hint ? `\n${item.report_hint}` : "";
-  return `${item.rawId || item.id}${subtitle}\nIn: ${formatAmount(item.total_in)}\nOut: ${formatAmount(item.total_out)}${role}${risk}${hint}`;
+  const note = item.sankeyNote ? `\n${item.sankeyNote}` : "";
+  if (item.isBucket) {
+    return `${item.memberCount} wallets grouped\nIn: ${formatAmount(item.total_in)}\nOut: ${formatAmount(
+      item.total_out,
+    )}${note}`;
+  }
+  return `${item.rawId || item.id}${subtitle}\nIn: ${formatAmount(item.total_in)}\nOut: ${formatAmount(item.total_out)}${role}${risk}${hint}${note}`;
 }
 
 function downloadJson(value, fileName) {
@@ -1304,6 +1933,9 @@ function reportFileName(payload) {
 }
 
 function buildExportPackage(payload) {
+  // The export is the artifact an investigator hands to a lawyer, so it carries
+  // the same caveats as the screen: what the fetch never reached, which totals
+  // are partial, and how much of the value is placed on a specific transfer.
   return {
     report_version: payload.report?.report_version || payload.metadata?.report_version || "1.1.0",
     metadata: payload.metadata,
@@ -1311,6 +1943,15 @@ function buildExportPackage(payload) {
     anomalies: payload.anomalies,
     nodes: payload.nodes,
     links: payload.links,
+    coverage: payload.coverage,
+    conservation: payload.conservation,
+    trail: payload.trail,
+    provenance: provenanceLines(payload),
+    // The ranking travels with the case file. It is the one judgement the tool
+    // makes, so a handed-over document that omits it is not the case. The caveat
+    // travels inside it: ml_risk.note carries the model's own words about what a
+    // score is and is not, so the list can never arrive without them.
+    ml_risk: payload.ml_risk,
   };
 }
 
@@ -1374,7 +2015,7 @@ function buildReportHtml(payload) {
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <title>${escapeHtml(report.title || "Investigation Report")} - Cupel</title>
+    <title>${escapeHtml(report.title || "Investigation Report")} - Skelf</title>
     <style>
       @page { size: A4; margin: 18mm 16mm; }
       * { box-sizing: border-box; }
@@ -1426,7 +2067,7 @@ function buildReportHtml(payload) {
   </head>
   <body>
     <div class="masthead">
-      <span>Cupel - crypto flow analysis</span>
+      <span>Skelf - crypto flow analysis</span>
       <span>${escapeHtml(generated)}</span>
     </div>
     <h1>${escapeHtml(report.title || "Investigation Report")}</h1>
@@ -1457,11 +2098,14 @@ function buildReportHtml(payload) {
     <h2>Protocol roles</h2>
     ${roles.length ? `<ul>${roles.join("")}</ul>` : `<p class="muted">No protocol roles identified.</p>`}
 
-    <h2>Anomalies</h2>
-    ${findings.length ? `<ul>${findings.join("")}</ul>` : `<p class="muted">No anomaly findings.</p>`}
+    <h2>Findings</h2>
+    ${findings.length ? `<ul>${findings.join("")}</ul>` : `<p class="muted">No findings.</p>`}
 
     <h2>Warnings</h2>
     ${list(metadata.warnings, "No warnings.")}
+
+    <h2>What this trace does not prove</h2>
+    ${list(provenanceLines(payload), "No caveats recorded for this case.")}
 
     <div class="caveat">
       Wallet scores rank suspects for triage. They are a ranking signal, not a probability, and each score
@@ -1547,8 +2191,22 @@ function showGraphPopup(event, item, payload) {
   const report = payload.report || {};
   const metadata = payload.metadata || {};
   graphPopup.classList.remove("hidden");
+  if (item.isBucket) {
+    graphPopup.innerHTML = `
+    <strong>Group of wallets</strong>
+    <div class="popup-title">${escapeHtml(`${item.memberCount} wallets`)}</div>
+    <div class="popup-line">${escapeHtml(item.sankeyNote || "")}</div>
+    <div class="popup-meta">In: ${escapeHtml(formatAmount(item.total_in))}</div>
+    <div class="popup-meta">Out: ${escapeHtml(formatAmount(item.total_out))}</div>
+    <div class="popup-hint">Switch to Node Link to see each wallet</div>
+  `;
+    moveGraphPopup(event, item);
+    return;
+  }
   graphPopup.innerHTML = `
-    <strong>${escapeHtml(item.kind === "transaction" ? "Transaction" : "Wallet")}</strong>
+    <strong>${escapeHtml(
+      item.isBucket ? "Group of wallets" : item.kind === "transaction" ? "Transaction" : "Wallet",
+    )}</strong>
     <div class="popup-title">${escapeHtml(item.label || item.id)}</div>
     <div class="popup-subtitle">${escapeHtml(item.subtitle || item.detail || "")}</div>
     <div class="popup-line">${escapeHtml(item.report_hint || report.summary || "")}</div>
@@ -1557,7 +2215,9 @@ function showGraphPopup(event, item, payload) {
     <div class="popup-meta">Type: ${escapeHtml(item.kind || "wallet")}</div>
     <div class="popup-meta">Report: ${escapeHtml(report.title || "Investigation")}</div>
     <div class="popup-meta">Mode: ${escapeHtml(titleCase(metadata.analysis_profile || ""))}</div>
-    <div class="popup-hint">Click to open its neighbours</div>
+    <div class="popup-hint">${
+      item.isBucket ? "Grouped by value: switch to Node Link to see each wallet" : "Click to open its neighbours"
+    }</div>
   `;
   moveGraphPopup(event, item);
 }

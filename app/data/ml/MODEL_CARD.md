@@ -48,7 +48,7 @@ token holder lists, away from the exchange-heavy top of each list, and any histo
 the page cap is dropped from **both** classes. That gives 147 scam wallets and 162 ordinary wallets,
 matched down to 135 so their activity spread matches the scam class.
 
-| Metric | Holdout (84 wallets: 44 scam, 40 ordinary) |
+| Metric | Holdout, Ethereum (84 wallets: 44 scam, 40 ordinary) |
 | --- | --- |
 | ROC AUC | 0.872 |
 | PR AUC | 0.904 |
@@ -56,6 +56,81 @@ matched down to 135 so their activity spread matches the scam class.
 | Recall at 1% FPR | 0.432 |
 | Recall at 5% FPR | 0.591 |
 | Brier | 0.140 |
+
+**Every number in that table is an upper bound, not an estimate.** They were measured on wallets whose
+transfer history fit inside the fetch page cap. A wallet busier than the cap was dropped from both
+classes, and in this sample that removed the busiest ordinary wallets: 51 of the 177 ordinary wallets
+in the evaluation population. Busy wallets are what the activity features rank highest, so restoring
+them can only add high-scoring non-scam wallets to the top of the ranking. Three of them inside the top
+25 would take precision at 25 from 0.920 to 0.80. The ROC AUC, PR AUC, recall at fixed FPR and Brier
+figures carry the same bias for the same reason, and none of them should be quoted without this
+paragraph.
+
+**Two different 0.92s, which agree by coincidence.** The 0.920 precision at 25 above is this holdout:
+84 wallets, 44 scam and 40 ordinary, from the training build. The frozen evaluation set in
+`app/data/ml/frozen_set.json` also reports precision at 25 of 0.92, on 284 wallets after its own
+censoring. They are separate measurements on separate samples. The frozen set's number is the one that
+moves only when the model or the data source changes, and its excluded rows carry the same caveat
+described above.
+
+**What was and was not verified on 20 December 2026.** Three facts, and none of them is that the
+figures above were measured end to end that day. Re-scoring the stored features reproduces 0.8796 ROC
+AUC and 0.92 at 25 exactly, so the figures are what the stored set produces. The shipped chain read
+Blockscout on 40 of 40 wallets tried and never consulted the fallback provider while Blockscout was
+answering, so Blockscout-first is the path a healthy deployment takes. And a fresh fetch cannot
+reproduce the same sample, because transfer histories move: on that 40-wallet check the same wallets
+scored 0.7578 AUC from stored features against 0.7826 from fresh rows, with 38 of the 40 answering both
+times. Forty wallets is too few to read a direction into that gap, and it should not be taken as
+evidence that fresh rows score better. Reproduction is a property of the stored features, not of the
+chain.
+
+**Three ways this measurement was flattering itself, all found after the fact.** The evaluation sample
+excluded the busiest wallets, and the excluded rows were 51 ordinary against 7 scam, so the precision it
+reported was an upper bound rather than an estimate. The read path scored a refused read as a wallet
+with no activity, so a wallet nobody could see was scored as a quiet one, which for a risk model is a
+false negative with a clean conscience. And a trail count on a report came from the drawing rather than
+from the data. None of the three was visible in the number itself: each was found by asking what the
+number was made of. The correction in each case was to make the ingredient visible rather than to change
+the arithmetic.
+
+**What "censored" means here, and what it does not.** A row is marked censored when its history was
+not read to the cap. Two different things produce that and the flag does not say which: the wallet had
+more transfers than the cap allowed, or the endpoint refused the read. The first is a wallet we know is
+active and cannot see; the second is a wallet we know nothing about. They bias in opposite directions,
+so a number computed with these rows excluded should say "not read to the cap" rather than "too busy to
+read", and where the reason is unknown it should say that rather than pick one. The public endpoint
+does refuse reads: on 20 December 2026 its transfer endpoint answered HTTP 500 for almost every
+address tried, including the USDT contract, while its other endpoints answered normally, so a failed
+read is a live condition and not a hypothetical.
+
+**Most censored rows are busy, not refused.** A re-read of every wallet in the set on the morning of
+20 December 2026 answered for 53 of its 58 censored rows and 264 of its 284 uncensored ones. So
+"censored" here mostly means the wallet had more transfers than the cap rather than that the endpoint
+refused it, and 53 of 58 is the number behind "not read to the cap". The 20 uncensored rows that failed
+that morning are a different case, and the set itself says they were readable: a row whose read had
+failed when the set was built would carry a zero history, and all 20 carry real activity with the same
+spread as the wallets that answered (median activity volume 2.01 against 1.84, active span 12.0 against
+14.8, counterparty breadth 1.61 against 1.61). Those reads had succeeded when the set was built on
+19 December, so that morning's failures were the endpoint and not the addresses. Re-read twice more
+over the following two hours, all 20 answered in at least two of the three rounds and 58 of 60
+attempts came back complete; the two that did not were single requests that failed while another
+request in the same round succeeded. Across the same 90 single-page reads, six came back HTTP 500
+while the endpoint was up and neighbouring reads were succeeding, about one in fifteen, which is
+close to the 7 per cent of the frozen set that came back read_error that morning. The fetch asks once
+more when a read is refused, two seconds later, which converts 79 per cent of the refusals it meets
+against 64 per cent at a four-hundred-millisecond wait; that is a recovery rate and not a coverage
+claim, since how many wallets stay unreadable follows how hard the endpoint is refusing rather than
+how long the retry waited.
+
+**A decoding correction, and why the numbers above did not move.** The history mapper that reads a
+second provider treated a token that did not state its decimal count as having zero decimals, and an
+amount at zero decimals is a trillion times the real one. The value features sum amounts, so one such
+row was not a small error in a wallet's ratio, it was a different number wearing the same name. The
+mapper now takes the ERC-20 default of eighteen and marks those rows, so a dump says which rows leaned
+on the assumption rather than hiding it. This affects only rows decoded from that provider: the shipped
+path reads Blockscout, whose rows always carry decimals, so nothing published here moved. Re-scored on
+the shipped provider after the fix, the frozen set returns the same figures to four places, 0.8796 ROC
+AUC and 0.92 at 25 on the 284 uncensored rows, 0.8679 and 0.84 at 25 on all 342.
 
 Cross-validated ROC AUC on the training half while choosing features and L2: 0.944.
 Bands: **high** at score >= 0.948, **medium** at score >= 0.856.
@@ -71,8 +146,8 @@ straight through - a trader, a payment processor, a bridge user - will look like
 this model. That is a false-positive risk stated plainly, not a caveat to bury. The score ranks
 wallets for a human to look at; it does not decide anything.
 
-**Not yet done.** No external source has been used to test it (Etherscan hack tags and OFAC sanctions
-are fetched and waiting), and 40 ordinary wallets in a holdout is still a small sample.
+**Still thin.** The external test below is evidence that the behaviour carries to Ethereum wallets the
+model has not seen, rather than confirmation, and 40 ordinary wallets in a holdout is a small sample.
 
 ## External validation: two sources the model never saw
 
@@ -133,7 +208,7 @@ belongs to Dhruv, not to a pipeline default.
   and log counts, which keeps them comparable, but a five-block case window is not a 100-transfer
   history. Before these scores are used to compare wallets across cases, the features need
   recomputing inside a short block window and the ranking re-checked there.
-- **No Cupel case has ever been used for training.** There are no solved cases yet. When there
+- **No Skelf case has ever been used for training.** There are no solved cases yet. When there
   are, they get a separate evaluation, not a silent retrain.
 
 ## Retraining
@@ -144,3 +219,49 @@ python scripts/ml/dataset.py --stage positives
 python scripts/ml/dataset.py --stage negatives
 python scripts/ml/train.py                         # writes the artifact, manifest and this card
 ```
+
+## Widening the scoring view: what it buys, measured
+
+Production clamps every analysis to `MAX_BLOCK_RANGE` blocks (5 by default), so the model has been
+scoring a five-block slice of each wallet a case traces. The shipped artifact scored at several slice
+widths, on identical wallets and an identical holdout (147 wallets, 69 scam), only the width changing:
+
+| Scoring view | ROC AUC | PR AUC | scam in high band | ordinary in high band |
+| --- | --- | --- | --- | --- |
+| 5 blocks (deployed default) | 0.5543 | 0.5755 | 42.0% | 17.9% |
+| 20 blocks | 0.6661 | 0.6784 | 36.2% | 12.8% |
+| 100 blocks | 0.7755 | 0.7760 | 36.2% | 3.8% |
+| 30,000 blocks | 0.9014 | 0.8399 | 39.1% | 3.8% |
+| widened history (2 pages) | 0.9469 | 0.9217 | 44.9% | 1.3% |
+
+At the deployed cap the ranking is barely better than chance, the high band fires on 17.9% of ordinary
+wallets, and more than half of scam wallets never reach it. At the widened view the same artifact ranks
+at 0.947 and the high band fires on 1.3% of ordinary wallets. The recovery is monotone in the width,
+which is why this is a serving change rather than a model change: the artifact was never the problem,
+the slice it was shown was.
+
+**How the window was constructed.** There are no Skelf cases with labelled outcomes, so the window here
+is synthetic: the busiest contiguous slice of a wallet's own history at the chosen width. That is the
+most favourable slice a real case could show, so the five-block figure is an upper bound on deployed
+performance rather than an estimate of it. A real trace's `from_block` is chosen by the user, usually
+the incident window, and has no reason to land on a wallet's busiest moment.
+
+**What these rows are not.** They were measured by rebuilding features offline from fetched
+histories, not by running the engine on a case, so they describe the artifact at several scoring widths
+rather than the deployed path. The deployed path scores differently: before 19 December it merged the
+case window with the fetched history without deduplicating, so every transfer in both was counted twice
+and widened scores were depressed by an amount that grew the more of a wallet's history the case window
+covered. That is fixed, but no end-to-end measurement of the deployed path exists yet, and until one
+does these numbers should not be quoted as what a deployed case scores.
+
+**Limits on the numbers.** Fetches cap at two pages, so the 30,000-block row holds a median of 19
+transfers; a real 30,000-block trace sees more events and its features would not be identical, so that
+row is directional. The widened column means "the wallet's whole fetched history", not its whole life,
+for the same reason. All rows were scored with the shipped v0.2.0 artifact; the retrained artifacts and
+their own comparison live on the research branches.
+
+**What it costs.** Widening runs only for wallets that can appear in the ranking, up to `ML_HISTORY_PAGES`
+pages each (default 2), and everything fetched is cached for 24 hours, so a second trace of the same case
+costs nothing. On Ethereum the fetch is Blockscout, which needs no key but is rate-limited, which is why
+the depth is a setting. Setting `ML_HISTORY_PAGES=0` turns widening off and returns the model to
+case-window scoring, which the table above says is close to chance.
