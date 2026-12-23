@@ -1,0 +1,121 @@
+{
+  "generated_at": "2026-12-16T20:12:00+0530",
+  "question": "Does the shipped Ethereum risk model rank OFAC-sanctioned TRON addresses above ordinary TRON wallets?",
+  "model": {
+    "artifact": "app/data/ml/risk_model.json",
+    "version": "0.2.0",
+    "weights_changed": false,
+    "means_scales": "legacy run uses the artifact's Ethereum means and scales; fixed run refits means and scales on this chain's own ordinary wallets and leaves the weights alone"
+  },
+  "data": {
+    "positives": {
+      "source": "US Treasury OFAC SDN list, published 2026-12-16, fetched https://www.treasury.gov/ofac/downloads/sdn.xml",
+      "listed_tron_addresses": 353,
+      "fetched": 351,
+      "with_at_least_4_transfers": 322,
+      "note": "353 distinct TRON-format addresses (273 tagged TRX, 79 tagged USDT, 1 other); the previous idType filter kept none of them"
+    },
+    "negatives": {
+      "method": "one wallet per positive, drawn from a TRC-20 transfer in a 90-second window inside that positive's own active period, excluding contracts and named accounts",
+      "fetched": 154,
+      "with_at_least_4_transfers": 149,
+      "bias": "participants in a random transfer are more likely to be busy wallets: 101 of 149 sit at the 150-transfer fetch cap"
+    },
+    "fetch": {
+      "api": "Tronscan public TRC-20 transfer endpoint",
+      "page_size": 50,
+      "pages": 3,
+      "censored_at_transfers": 150
+    }
+  },
+  "runs": {
+    "A_legacy": {
+      "auc": 0.345,
+      "ci95": [
+        0.29,
+        0.402
+      ],
+      "stratified_auc": 0.397,
+      "strata": [
+        {
+          "bucket": "0-24",
+          "pos": 107,
+          "neg": 21,
+          "auc": 0.441
+        },
+        {
+          "bucket": "25-49",
+          "pos": 53,
+          "neg": 10,
+          "auc": 0.351
+        },
+        {
+          "bucket": "50-74",
+          "pos": 36,
+          "neg": 5,
+          "auc": 0.4
+        },
+        {
+          "bucket": "75-99",
+          "pos": 11,
+          "neg": 6,
+          "auc": 0.697
+        },
+        {
+          "bucket": "100-124",
+          "pos": 6,
+          "neg": 5,
+          "auc": 0.5
+        },
+        {
+          "bucket": "150-174",
+          "pos": 103,
+          "neg": 98,
+          "auc": 0.369
+        }
+      ]
+    },
+    "B_plus_wallclock_windows": {
+      "auc": 0.347,
+      "ci95": [
+        0.29,
+        0.408
+      ]
+    },
+    "C_plus_per_contract_values": {
+      "auc": 0.348,
+      "ci95": [
+        0.292,
+        0.409
+      ]
+    },
+    "D_plus_canonical_addresses": {
+      "auc": 0.345,
+      "ci95": [
+        0.286,
+        0.403
+      ]
+    },
+    "E_all_fixes_plus_per_chain_standardisation": {
+      "auc": 0.237,
+      "ci95": [
+        0.187,
+        0.285
+      ],
+      "note": "means and scales refitted on the sampled TRON negatives; the drop is the biased negative class moving the scale, not evidence that the fixes are harmful"
+    }
+  },
+  "findings": [
+    "The ranking does not transfer. At AUC 0.345 the sanctioned addresses score below ordinary TRON wallets, so the per-chain problem is not calibration and no band cut-point rescues it.",
+    "It is not an activity artefact: stratified by transfer count the AUC stays below 0.5 in every stratum with enough wallets (0.351-0.441, weighted 0.397).",
+    "The schema fixes move the number by at most 0.003. The failure is in the fitted weights, not in the feature plumbing.",
+    "The mechanism is visible in the feature medians: token_breadth is 1.39 for sanctioned wallets against 0.69 for ordinary ones, and the model gives it weight -1.93, the second heaviest. On Ethereum moving several token types marked a scam wallet; on TRON it marks a business, so the sign is wrong for this chain.",
+    "counterparty_breadth, the heaviest weight at +3.43, is also higher for ordinary wallets (3.47 against 2.77), so the model's strongest signal points the wrong way here too."
+  ],
+  "caveats": [
+    "Sanctions are not scam labels. A sanctioned address may be a service's deposit address rather than an attacker's wallet.",
+    "The negative class is size-biased toward busy wallets and both classes are censored at 150 transfers; the stratified figure is the defensible one.",
+    "Energy and bandwidth rental exclusion is implemented but its operator list was empty for this run, so rental traffic is not excluded from these numbers.",
+    "TRON block time is 3 seconds; a 24-second window is 8 blocks, the TRON equivalent of the Ethereum two-block window."
+  ]
+}
