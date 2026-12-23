@@ -47,6 +47,10 @@ ETHERSCAN_LABELS_URL = (
 OFAC_URL = "https://www.treasury.gov/ofac/downloads/sdn.xml"
 
 ETH_ADDRESS = re.compile(r"^0x[0-9a-f]{40}$")
+# TRON base58 addresses are case-sensitive and start with T. The old filter keyed
+# off idType instead, which silently dropped every TRC-20 address on the list
+# (273 tagged TRX, 79 tagged USDT) and the USDT-tagged Ethereum ones with them.
+TRON_ADDRESS = re.compile(r"^T[1-9A-HJ-NP-Za-km-z]{33}$")
 
 
 def _download(url: str, cache_dir: Path) -> bytes:
@@ -125,22 +129,38 @@ def etherscan_hack_alerts(cache_dir: Path) -> dict:
     }
 
 
+def classify_currency_address(value: str) -> str | None:
+    """Chain of a digital-currency address from its format, not its label.
+
+    OFAC's ``idType`` says which asset the entry names, not which chain the
+    address is on: USDT entries are Ethereum and TRON addresses side by side.
+    The address format is the reliable discriminator.
+    """
+
+    value = value.strip()
+    if ETH_ADDRESS.match(value.lower()):
+        return "ethereum"
+    if TRON_ADDRESS.match(value):
+        return "tron"
+    return None
+
+
 def ofac_sanctions(cache_dir: Path) -> dict:
     raw = _download(OFAC_URL, cache_dir)
     root = ET.fromstring(raw)
     addresses: list[str] = []
-    # Each <id> block holds an <idType> and an <idNumber>; keep the ETH ones.
+    # Each <id> block holds an <idType> and an <idNumber>. The chain comes from
+    # the address, not from the label: keying off idType kept only entries
+    # ending ETH, which dropped every TRON address on the list (273 tagged TRX
+    # and 79 tagged USDT) along with the USDT-tagged Ethereum ones.
     for entry in root.iter():
         if not entry.tag.endswith("id"):
             continue
-        id_type = None
         id_number = None
         for child in entry:
-            if child.tag.endswith("idType"):
-                id_type = (child.text or "").strip()
-            elif child.tag.endswith("idNumber"):
+            if child.tag.endswith("idNumber"):
                 id_number = (child.text or "").strip()
-        if id_type and id_type.endswith("ETH") and id_number:
+        if id_number and classify_currency_address(id_number) == "ethereum":
             addresses.append(id_number)
     addresses = _clean(addresses)
     return {
