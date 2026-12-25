@@ -16,6 +16,16 @@ from app.models.schemas import (
 )
 
 
+def _format_value(value: float) -> str:
+    """A token amount as the card prints it: dollars above 100, tokens below."""
+
+    if value <= 0:
+        return "nothing"
+    if value > 100:
+        return f"${value:,.2f}"
+    return f"{value:,.4f} tokens"
+
+
 class UseCaseReportBuilder:
     def build(
         self,
@@ -270,8 +280,16 @@ class UseCaseReportBuilder:
             # a reader to the largest transfer instead of the highest-risk
             # wallet: on the documented case those are different addresses. The
             # pointer goes to the risk ranking, which is a different list.
+            top_up_count = sum(1 for candidate in ranked_candidates if candidate.top_up)
+            top_up_str = ""
+            if top_up_count:
+                top_up_str = (
+                    f" {top_up_count} of them were added because too few wallets were flagged in this window; "
+                    "those rows say so, and they are places the value passed through rather than suspects."
+                )
             actions.append(
-                f"{len(ranked_candidates)} dispersal candidate(s) are listed in value order, largest transfer first. "
+                f"{len(ranked_candidates)} dispersal candidate(s) are listed in value order, largest transfer first."
+                f"{top_up_str} "
                 "Read the risk ranking first: value order and risk order answer different questions, and the wallet "
                 "to open first is the top of the risk ranking, not the top of this list."
             )
@@ -634,13 +652,34 @@ class UseCaseReportBuilder:
             for p in a.path:
                 candidate_pool.add(p)
 
-        if len(candidate_pool) < 5:
-            sorted_by_val = sorted(wallet_nodes, key=lambda w: wallet_values.get(w.lower(), 0.0), reverse=True)
-            for w in sorted_by_val:
-                if w.lower() != root_address:
-                    candidate_pool.add(w)
-
+        # Filter before counting. The old order counted whatever the findings
+        # carried, then dropped anything that was not a wallet, so a finding
+        # holding transaction hashes could make a pool of three real addresses
+        # look full and switch the top-up off.
         candidate_pool = {w for w in candidate_pool if w.lower() != root_address and w in graph.nodes}
+
+        # Top-up, and only with wallets that moved value in this window. A node
+        # that received and sent nothing is not a place the money went, and
+        # filling the list with the largest of those presented a dead end as a
+        # dispersal: the row claimed an amount was routed in N hops by a wallet
+        # that routed nothing. Rows added here also say whether the wallet
+        # passed the value on or is holding it, because those are two different
+        # answers to "where did it go".
+        top_up: set[str] = set()
+        if len(candidate_pool) < 5:
+            placeable = [
+                w
+                for w in wallet_nodes
+                if w.lower() != root_address
+                and w not in candidate_pool
+                and wallet_values.get(w.lower(), 0.0) > 0
+            ]
+            placeable.sort(key=lambda w: wallet_values.get(w.lower(), 0.0), reverse=True)
+            for w in placeable:
+                if len(candidate_pool) + len(top_up) >= 5:
+                    break
+                top_up.add(w)
+            candidate_pool |= top_up
 
         scored_candidates = []
         for w in candidate_pool:
@@ -654,9 +693,30 @@ class UseCaseReportBuilder:
             ex_bonus = 0.35 if is_ex else 0.0
             composite_score = round(min(0.99, (val_score * 0.4) + (hop_score * 0.35) + ex_bonus), 2)
 
-            formatted_val = f"${val:,.2f}" if val > 100 else (f"{val:,.4f} tokens" if val > 0 else "direct transfer recipient")
+            # The number on the card is this wallet's inflow plus its outflow in
+            # the window, so the line says received and sent rather than
+            # "routed": one word covered both directions and overstated what a
+            # wallet that kept most of what arrived actually passed on.
+            total_in = float(graph.nodes[w].get("total_in", 0.0))
+            total_out = float(graph.nodes[w].get("total_out", 0.0))
+            movement = f"{_format_value(total_in)} received, {_format_value(total_out)} sent on"
+            hop_str = f"{hops} hop{'s' if hops > 1 else ''}"
             ex_str = "; flagged as Exchange/Bridge Touchpoint" if is_ex else ""
-            justification_detail = f"{formatted_val} routed in {hops} hop{'s' if hops > 1 else ''}{ex_str}"
+            if w in top_up:
+                if total_out > 0:
+                    why = (
+                        "No rule flagged this wallet: it is listed because the case had too few flagged "
+                        "wallets to show where the value went."
+                    )
+                else:
+                    why = (
+                        "It received this from the traced wallet and sent nothing on in this window, so it is "
+                        "a holding place rather than a hand-off; no rule flagged it."
+                    )
+                justification_detail = f"{movement} in {hop_str}{ex_str}. {why}"
+
+            else:
+                justification_detail = f"{movement} in {hop_str}{ex_str}"
 
             is_partial = w_lower in partial_wallets
             scored_candidates.append({
@@ -668,6 +728,7 @@ class UseCaseReportBuilder:
                 "justification_detail": justification_detail,
                 "partial": is_partial,
                 "partial_note": PARTIAL_NOTE if is_partial else None,
+                "top_up": w in top_up,
             })
 
         # Value order, not risk order. This card sits next to the model's
@@ -691,6 +752,7 @@ class UseCaseReportBuilder:
                     justification=rank_justification,
                     partial=c["partial"],
                     partial_note=c["partial_note"],
+                    top_up=c["top_up"],
                 )
             )
 
