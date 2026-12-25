@@ -123,3 +123,51 @@ def test_bridge_activity_detected(engine):
     findings = engine.detect_bridge_activity(events)
     assert len(findings) == 1
     assert findings[0].type == "bridge_activity"
+
+
+# -- `path` is a list of addresses, `tx_hashes` is the list of transactions --
+def _is_tx_hash(value: str) -> bool:
+    return len(value) == 66 and value.startswith("0x")
+
+
+def test_bridge_activity_path_carries_the_wallet_not_its_transactions(engine):
+    hub = address("hub")
+    events = []
+    for i in range(3):
+        events.append(make_event(frm=hub, to=address(f"dest{i}"), amount=10, block=60, log_index=i))
+    for i in range(3):
+        events.append(make_event(frm=address(f"src{i}"), to=hub, amount=10, block=61, log_index=i))
+    finding = engine.detect_bridge_activity(events)[0]
+    assert finding.path == [hub.lower()]
+    assert not any(_is_tx_hash(item) for item in finding.path)
+    assert len(finding.tx_hashes) == 6
+
+
+def test_analyze_never_puts_a_transaction_hash_in_a_path(engine):
+    """Every rule, on a case built to trip several of them at once."""
+
+    graph = nx.DiGraph()
+    hub = address("hub")
+    events = []
+    # Bridge: six events across five counterparties.
+    for i in range(3):
+        events.append(make_event(frm=hub, to=address(f"dest{i}"), amount=10, block=60, log_index=i))
+    for i in range(3):
+        events.append(make_event(frm=address(f"src{i}"), to=hub, amount=10, block=61, log_index=i))
+    # Flash loan: same block in and out, several counterparties.
+    flash = address("flash")
+    events.append(make_event(frm=address("lender"), to=flash, amount=100, block=70, log_index=0))
+    for i in range(2):
+        events.append(make_event(frm=flash, to=address(f"out{i}"), amount=50, block=70, log_index=i + 1))
+    # Liquidity drain: in, then nearly all of it out in the next block.
+    drain = address("drain")
+    events.append(make_event(frm=address("payer"), to=drain, amount=100, block=80, log_index=0))
+    events.append(make_event(frm=drain, to=address("sink"), amount=95, block=81, log_index=0))
+    for node in {hub, flash, drain, address("lender"), address("payer"), address("sink")}:
+        graph.add_node(node)
+
+    findings = engine.analyze(graph, events)
+    assert findings, "the fixture is supposed to trip at least one rule"
+    for finding in findings:
+        offenders = [item for item in finding.path if _is_tx_hash(item)]
+        assert not offenders, f"{finding.type} put a transaction hash in path: {offenders}"
