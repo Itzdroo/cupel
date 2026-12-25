@@ -2264,3 +2264,218 @@ function debounce(callback, delay) {
     timeoutId = window.setTimeout(() => callback(...args), delay);
   };
 }
+
+/* -- owner usage panel ---------------------------------------------------
+   The demo counts visits, analyses and signups, and those counts sit behind
+   ADMIN_KEY. The header used to link nothing, so the only way to read them was
+   curl. This panel takes the key, keeps it in this tab only, and reads the two
+   admin endpoints with it. It is not a login: anyone without the key gets 403.
+*/
+
+const ownerToggle = document.querySelector("#owner-toggle");
+const ownerPanel = document.querySelector("#owner-panel");
+const ownerForm = document.querySelector("#owner-form");
+const ownerKey = document.querySelector("#owner-key");
+const ownerSubmit = document.querySelector("#owner-submit");
+const ownerSignout = document.querySelector("#owner-signout");
+const ownerStatus = document.querySelector("#owner-status");
+const ownerSummary = document.querySelector("#owner-summary");
+const OWNER_KEY_STORAGE = "skelf.owner.key";
+
+function readStoredOwnerKey() {
+  try {
+    return window.sessionStorage.getItem(OWNER_KEY_STORAGE) || "";
+  } catch (error) {
+    return "";
+  }
+}
+
+function storeOwnerKey(value) {
+  try {
+    if (value) {
+      window.sessionStorage.setItem(OWNER_KEY_STORAGE, value);
+    } else {
+      window.sessionStorage.removeItem(OWNER_KEY_STORAGE);
+    }
+  } catch (error) {
+    /* private browsing: the key just will not survive a reload */
+  }
+}
+
+function setOwnerStatus(text, isError = false) {
+  if (!ownerStatus) {
+    return;
+  }
+  ownerStatus.textContent = text;
+  ownerStatus.classList.toggle("error", isError);
+  ownerStatus.hidden = !text;
+}
+
+async function ownerFetch(path, key) {
+  const response = await fetch(path, { headers: { Accept: "application/json", "x-admin-key": key } });
+  if (response.status === 403) {
+    throw new Error("That key was rejected.");
+  }
+  if (response.status === 404) {
+    throw new Error("Usage tracking is switched off on this instance.");
+  }
+  if (!response.ok) {
+    throw new Error(`The numbers did not load (HTTP ${response.status}).`);
+  }
+  return response;
+}
+
+function renderOwnerSummary(summary) {
+  if (!ownerSummary) {
+    return;
+  }
+  const figures = [
+    ["Visits", summary.visits],
+    ["Unique visitors", summary.unique_visitors],
+    ["Analyses run", summary.analyses],
+    ["Unique analysts", summary.unique_analysts],
+    ["Updates signups", summary.signups],
+  ];
+  const tiles = figures
+    .map(
+      ([label, value]) => `
+      <div class="owner-figure">
+        <span class="owner-figure-value">${escapeHtml(String(value ?? 0))}</span>
+        <span class="owner-figure-label">${escapeHtml(label)}</span>
+      </div>`
+    )
+    .join("");
+
+  const daily = Array.isArray(summary.daily) ? summary.daily : [];
+  const byDay = new Map();
+  for (const row of daily) {
+    const day = String(row.day || "");
+    if (!day) {
+      continue;
+    }
+    if (!byDay.has(day)) {
+      byDay.set(day, { visits: 0, analyses: 0 });
+    }
+    const bucket = byDay.get(day);
+    if (row.event_type === "visit") {
+      bucket.visits += Number(row.count) || 0;
+    } else if (row.event_type === "analysis") {
+      bucket.analyses += Number(row.count) || 0;
+    }
+  }
+  const dailyRows = Array.from(byDay.entries())
+    .sort((a, b) => (a[0] < b[0] ? 1 : -1))
+    .slice(0, 14)
+    .map(
+      ([day, bucket]) => `
+      <div class="owner-day">
+        <span>${escapeHtml(day)}</span>
+        <span>${bucket.visits} visit${bucket.visits === 1 ? "" : "s"}</span>
+        <span>${bucket.analyses} analys${bucket.analyses === 1 ? "is" : "es"}</span>
+      </div>`
+    )
+    .join("");
+
+  ownerSummary.innerHTML = `
+    <div class="owner-figures">${tiles}</div>
+    <div class="owner-actions">
+      <button type="button" id="owner-csv">Download signups CSV</button>
+      <span class="owner-meta">Storage: ${escapeHtml(String(summary.backend || "unknown"))}</span>
+    </div>
+    ${dailyRows ? `<div class="owner-days">${dailyRows}</div>` : `<p class="owner-meta">No events in the last 14 days.</p>`}
+  `;
+  ownerSummary.hidden = false;
+
+  const csvButton = document.querySelector("#owner-csv");
+  if (csvButton) {
+    csvButton.addEventListener("click", async () => {
+      const key = readStoredOwnerKey();
+      if (!key) {
+        setOwnerStatus("Enter the key again to download.", true);
+        return;
+      }
+      try {
+        const response = await fetch("/api/signups?format=csv", { headers: { "x-admin-key": key } });
+        if (!response.ok) {
+          throw new Error("The signup list did not download.");
+        }
+        const blob = await response.blob();
+        const link = document.createElement("a");
+        link.href = URL.createObjectURL(blob);
+        link.download = "skelf-signups.csv";
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        URL.revokeObjectURL(link.href);
+      } catch (error) {
+        setOwnerStatus(error.message, true);
+      }
+    });
+  }
+}
+
+async function loadOwnerNumbers(key) {
+  setOwnerStatus("Loading...");
+  ownerSubmit.disabled = true;
+  try {
+    const [summaryResponse, signupsResponse] = await Promise.all([
+      ownerFetch("/api/analytics/summary", key),
+      ownerFetch("/api/signups", key),
+    ]);
+    const summary = await summaryResponse.json();
+    const signups = await signupsResponse.json().catch(() => ({}));
+    if (typeof signups.count === "number") {
+      summary.signups = signups.count;
+    }
+    storeOwnerKey(key);
+    renderOwnerSummary(summary);
+    ownerSignout.hidden = false;
+    setOwnerStatus("");
+  } catch (error) {
+    ownerSummary.hidden = true;
+    ownerSignout.hidden = true;
+    setOwnerStatus(error.message, true);
+  } finally {
+    ownerSubmit.disabled = false;
+  }
+}
+
+if (ownerToggle && ownerPanel) {
+  ownerToggle.addEventListener("click", () => {
+    const open = ownerPanel.hidden;
+    ownerPanel.hidden = !open;
+    ownerToggle.setAttribute("aria-expanded", String(open));
+    if (open) {
+      const stored = readStoredOwnerKey();
+      if (stored) {
+        ownerKey.value = stored;
+        loadOwnerNumbers(stored);
+      } else {
+        ownerKey.focus();
+      }
+    }
+  });
+}
+
+if (ownerForm) {
+  ownerForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const key = ownerKey.value.trim();
+    if (!key) {
+      setOwnerStatus("Enter the owner key.", true);
+      return;
+    }
+    loadOwnerNumbers(key);
+  });
+}
+
+if (ownerSignout) {
+  ownerSignout.addEventListener("click", () => {
+    storeOwnerKey("");
+    ownerKey.value = "";
+    ownerSummary.hidden = true;
+    ownerSignout.hidden = true;
+    setOwnerStatus("");
+    ownerKey.focus();
+  });
+}

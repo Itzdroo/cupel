@@ -431,3 +431,178 @@ html[data-theme="dense"] .stats-grid strong {
   font-size: 10.5px;
   color: var(--muted);
 }
+
+/* ------------------------------------------------------------ owner panel */
+
+.owner-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: var(--label-spacing);
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.owner-toggle:hover,
+.owner-toggle[aria-expanded="true"] {
+  color: var(--ink);
+  border-color: var(--ink);
+}
+
+.owner-toggle svg {
+  width: 12px;
+  height: 12px;
+}
+
+.owner-panel {
+  margin: 0 28px 24px;
+  padding: 18px 20px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius, 10px);
+  background: var(--card-flat);
+  max-width: 520px;
+}
+
+html[data-theme="editorial"] .owner-panel {
+  margin: 0 44px 28px;
+}
+
+.owner-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.owner-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1 1 220px;
+}
+
+.owner-form label span {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: var(--label-spacing);
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.owner-form input {
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.owner-form button {
+  padding: 8px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: transparent;
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.owner-form button:hover {
+  border-color: var(--ink);
+}
+
+.owner-form .owner-secondary {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.owner-status {
+  margin: 10px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.owner-status.error {
+  color: var(--accent);
+}
+
+.owner-summary {
+  margin-top: 16px;
+}
+
+.owner-figures {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 18px;
+}
+
+.owner-figure {
+  display: flex;
+  flex-direction: column;
+  min-width: 84px;
+}
+
+.owner-figure-value {
+  font-family: var(--font-display);
+  font-size: 24px;
+  line-height: 1.1;
+}
+
+.owner-figure-label {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: var(--label-spacing);
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.owner-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 14px;
+}
+
+.owner-actions button {
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: transparent;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.owner-meta {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: var(--label-spacing);
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.owner-days {
+  margin-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.owner-day {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  gap: 12px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.owner-day span:first-child {
+  color: var(--ink);
+}

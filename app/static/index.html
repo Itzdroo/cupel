@@ -23,8 +23,31 @@
       </div>
       <div class="topbar-right">
         <div class="status-pill" id="status-pill" hidden></div>
+        <button
+          type="button"
+          id="owner-toggle"
+          class="owner-toggle"
+          aria-expanded="false"
+          aria-controls="owner-panel"
+          title="Owner usage numbers"
+        >
+          <i data-lucide="lock"></i><span>Owner</span>
+        </button>
       </div>
     </header>
+
+    <section id="owner-panel" class="owner-panel" aria-label="Owner usage numbers" hidden>
+      <form id="owner-form" class="owner-form">
+        <label>
+          <span>Owner key</span>
+          <input id="owner-key" type="password" autocomplete="off" spellcheck="false" required />
+        </label>
+        <button type="submit" id="owner-submit">Show numbers</button>
+        <button type="button" id="owner-signout" class="owner-secondary" hidden>Forget key</button>
+      </form>
+      <p id="owner-status" class="owner-status" hidden></p>
+      <div id="owner-summary" class="owner-summary" hidden></div>
+    </section>
 
     <main class="app-shell">
       <section class="query-panel" aria-label="Analysis query">
