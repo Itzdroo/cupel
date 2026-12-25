@@ -98,7 +98,7 @@ TRONSCAN_TOKEN_URL = "https://apilist.tronscanapi.com/api/token_trc20"
 HTTP_TIMEOUT_SECONDS = 8.0
 # Some explorer APIs sit behind a bot filter that rejects a request with no
 # User-Agent at all, so the client names itself and where it comes from.
-USER_AGENT = "Cupel/0.1 (+https://cupel.onrender.com)"
+USER_AGENT = "Skelf/0.1 (+https://skelf.onrender.com)"
 DEFAULT_CACHE_TTL_SECONDS = 900
 MAX_CACHE_ENTRIES = 512
 
@@ -630,7 +630,7 @@ class TokenChecker:
             {
                 "label": "Protected list",
                 "detail": (
-                    "Cupel's own list of well-known token contracts. Each address, symbol and "
+                    "Skelf's own list of well-known token contracts. Each address, symbol and "
                     "decimal count was read from the contract itself before it was added."
                 ),
                 "url": None,

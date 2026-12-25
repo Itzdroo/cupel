@@ -792,7 +792,7 @@ def assess(facts: TokenFacts) -> TokenVerdict:
         headline="Not on the protected list",
         reason=(
             f"Nothing about this contract matches the {len(PROTECTED_TOKENS)} protected contracts, "
-            "so Cupel has no verdict on whether it is the token its ticker claims. That is not a "
+            "so Skelf has no verdict on whether it is the token its ticker claims. That is not a "
             "clean bill of health: the check only knows the tokens on its list."
         ),
         characters=characters,
