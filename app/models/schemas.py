@@ -259,6 +259,11 @@ class RankedDispersalCandidate(BaseModel):
     # a transfer list that was cut, and a reader who quotes it has to know.
     partial: bool = False
     partial_note: str | None = None
+    # True when the row was added to a thin list rather than flagged by a rule.
+    # The card says so on the row, and the action line counts them, because a
+    # wallet added to fill the list is a place the value passed through, not a
+    # suspect and not a finding.
+    top_up: bool = False
 
 
 class UseCaseReport(BaseModel):
