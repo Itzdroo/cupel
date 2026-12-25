@@ -26,6 +26,7 @@ class UseCaseReportBuilder:
         profile: AnalysisProfile,
         root_target: str | None = None,
         partial_wallets: frozenset[str] = frozenset(),
+        coverage: Any | None = None,
     ) -> UseCaseReport:
         # The traced address is an input, not a discovered role. Incident
         # response treats it as the victim, so it is excluded there; the audit
@@ -48,6 +49,7 @@ class UseCaseReportBuilder:
             protocol_roles,
             root_target=root_target,
             partial_wallets=partial_wallets,
+            coverage=coverage,
         )
 
     def detect_protocol_roles(
@@ -165,7 +167,20 @@ class UseCaseReportBuilder:
                         evidence={"in_degree": in_degree, "total_in": total_in, "total_out": total_out},
                     )
                 )
-        return sorted(roles, key=lambda item: item.confidence, reverse=True)[:20]
+        # One role per wallet. A wallet can clear two structural tests at once
+        # (a hub that also collects), and the graph already collapses them to
+        # one; listing both in the report printed the same address twice with
+        # two different labels and two different sets of evidence, which reads
+        # as a contradiction rather than as two readings of one wallet. The
+        # highest-confidence role is the one the graph shows, so the list keeps
+        # that one and drops the other.
+        best_by_address: dict[str, ProtocolRoleFinding] = {}
+        for role in roles:
+            key = role.address.lower()
+            current = best_by_address.get(key)
+            if current is None or role.confidence > current.confidence:
+                best_by_address[key] = role
+        return sorted(best_by_address.values(), key=lambda item: item.confidence, reverse=True)[:20]
 
     def annotate_graph(
         self,
@@ -203,6 +218,7 @@ class UseCaseReportBuilder:
         bridge_roles: list[ProtocolRoleFinding],
         ranked_candidates: list[RankedDispersalCandidate],
         events: list[DecodedTransferEvent],
+        coverage: Any | None = None,
     ) -> list[str]:
         if not events:
             return [
@@ -227,7 +243,17 @@ class UseCaseReportBuilder:
             actions.append(
                 "No rule finding fired on this window. That is not evidence of ordinary behaviour: widen the block range before drawing a conclusion."
             )
-        if exchange_roles:
+        gap = self._coverage_gap(coverage)
+        if exchange_roles and gap:
+            # A freeze request is the one action here that leaves the tool and
+            # reaches a third party, so it cannot be written with the same
+            # confidence on a trace that stopped short of the wallets behind it.
+            actions.append(
+                f"{len(exchange_roles)} exchange candidate wallet(s) receive or send the suspicious chain, but the trace is "
+                f"partial: {gap}. Re-run on the exact wallets before drafting a freeze request, and treat any draft as a "
+                "starting point rather than a filing."
+            )
+        elif exchange_roles:
             actions.append(
                 f"Escalate the {len(exchange_roles)} exchange candidate wallet(s) that receive or send the suspicious chain, and draft the freeze request from that touchpoint."
             )
@@ -254,6 +280,32 @@ class UseCaseReportBuilder:
             "Increase max depth only after confirming the root address and the initial dispersal path."
         )
         return actions
+
+    @staticmethod
+    def _coverage_gap(coverage: Any | None) -> str:
+        """What the fetch did not reach, in words, or "" when it reached everything.
+
+        The report's confidence has to match the trace behind it. Both gaps are
+        named with their numbers so the reader can judge the claim rather than
+        take it: wallets that were seen and never fetched, and wallets whose
+        transfer list was cut before it ended.
+        """
+
+        if coverage is None:
+            return ""
+        discovered = int(getattr(coverage, "wallets_discovered", 0) or 0)
+        not_queried = int(getattr(coverage, "wallets_not_queried", 0) or 0)
+        truncated = list(getattr(coverage, "truncated", []) or [])
+        parts: list[str] = []
+        if not_queried:
+            parts.append(
+                f"{not_queried} of {discovered} wallet(s) were seen but never fetched"
+                if discovered
+                else f"{not_queried} wallet(s) were seen but never fetched"
+            )
+        if truncated:
+            parts.append(f"{len(truncated)} wallet(s) had their transfer list cut short")
+        return "; ".join(parts)
 
     def _defi_actions(
         self,
@@ -388,6 +440,7 @@ class UseCaseReportBuilder:
         *,
         root_target: str | None = None,
         partial_wallets: frozenset[str] = frozenset(),
+        coverage: Any | None = None,
     ) -> UseCaseReport:
         dispersal_roles = [role for role in roles if role.role in {"dispersal_hub", "collector_wallet"}]
         exchange_roles = [role for role in roles if role.role == "exchange_candidate"]
@@ -434,6 +487,7 @@ class UseCaseReportBuilder:
                 bridge_roles=bridge_roles,
                 ranked_candidates=ranked_candidates,
                 events=events,
+                coverage=coverage,
             ),
             protocol_roles=dispersal_roles + exchange_roles + bridge_roles,
             ranked_dispersal_candidates=ranked_candidates,

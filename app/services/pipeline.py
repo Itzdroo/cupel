@@ -251,6 +251,7 @@ class FlowAnalyzer:
             profile=request.analysis_profile,
             root_target=request.target,
             partial_wallets=partial_wallets,
+            coverage=coverage,
         )
         metadata = AnalysisMetadata(
             chain=request.chain,

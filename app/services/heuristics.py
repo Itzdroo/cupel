@@ -424,7 +424,12 @@ class ForensicsHeuristicsEngine:
                             severity="high" if len(batch) >= thresholds.flash_loan_min_batch * 2 else "medium",
                             description="Large same-block in/out movement resembles a flash-loan style loop",
                             node=address,
-                            path=[event.tx_hash for event in batch],
+                            # `path` is read as wallet addresses everywhere else:
+                            # the graph tags its nodes from it and the report
+                            # prints it as a chain. The transactions this finding
+                            # rests on belong in tx_hashes, which is where the
+                            # reader looks for them.
+                            path=[address],
                             tx_hashes=[event.tx_hash for event in batch],
                             evidence={
                                 "block_number": block_number,
@@ -480,7 +485,7 @@ class ForensicsHeuristicsEngine:
                         severity="high" if total_out >= total_in * thresholds.drain_high_severity_ratio else "medium",
                         description="Incoming value is rapidly drained from the same wallet within a narrow window",
                         node=node,
-                        path=[event.tx_hash for event in incoming_events + outgoing_events],
+                        path=[node],
                         tx_hashes=sorted({event.tx_hash for event in incoming_events + outgoing_events}),
                         evidence={
                             "token": token,
@@ -527,7 +532,7 @@ class ForensicsHeuristicsEngine:
                         severity="high",
                         description="Liquidity-style wallet shows sudden broad outflow consistent with a rug-pull pattern",
                         node=node,
-                        path=[event.tx_hash for event in incoming[:3] + outgoing[:3]],
+                        path=[node],
                         tx_hashes=sorted({event.tx_hash for event in incoming + outgoing}),
                         evidence={
                             "drain_ratio": round(drain_ratio, 4),
@@ -575,7 +580,10 @@ class ForensicsHeuristicsEngine:
                         severity="medium",
                         description="High-volume wallet movement suggests a bridge or cross-chain handoff point",
                         node=node,
-                        path=[event.tx_hash for event in node_events[:6]],
+                        # The handoff is the wallet itself. Its transactions are in
+                        # tx_hashes; putting them in path made the report print one
+                        # hash six times as if it were a chain of addresses.
+                        path=[node],
                         tx_hashes=sorted({event.tx_hash for event in node_events}),
                         evidence={
                             "event_count": len(node_events),
