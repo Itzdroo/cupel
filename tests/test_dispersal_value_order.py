@@ -106,10 +106,18 @@ def test_an_exchange_payout_does_not_outrank_a_larger_one() -> None:
     assert candidates.index(largest) < candidates.index(exchange)
 
 
-def test_the_justification_no_longer_reads_as_a_rank() -> None:
+def test_the_justification_says_what_moved_and_does_not_call_it_routing() -> None:
+    """The number on the card is inflow plus outflow, so the row says both.
+
+    "routed" covered both directions in one word and overstated what a wallet
+    that kept most of what arrived actually passed on.
+    """
+
     for candidate in report().ranked_dispersal_candidates:
         assert not candidate.justification.startswith("Rank "), candidate.justification
-        assert "routed in" in candidate.justification
+        assert "received," in candidate.justification, candidate.justification
+        assert "sent on" in candidate.justification, candidate.justification
+        assert "routed" not in candidate.justification, candidate.justification
 
 
 def test_the_score_is_still_in_the_payload_for_anything_that_reads_it() -> None:
@@ -165,3 +173,82 @@ def test_the_first_highlight_says_where_each_list_starts() -> None:
     assert "it is not the same list as the risk ranking" in line
     assert "the value list below starts from that hop" not in line
     assert "which of those wallets to read first" not in line
+
+
+# -- a thin list may only be filled with wallets the case can place ---------
+DEAD = [f"0x{index:040x}" for index in range(500, 506)]
+
+
+def thin_case_with_dead_ends():
+    """A thin case plus nodes that received and sent nothing in the window.
+
+    This is the shape that produced dead rows on the TRON case: the pool of
+    flagged wallets was short, so the top-up filled the list from every node in
+    the graph, and each row claimed an amount was routed in N hops by a wallet
+    that routed nothing.
+    """
+
+    events = case()
+    graph = GraphConstructionFactory().build(events, max_depth=2)
+    for address in DEAD:
+        graph.add_node(address, label=address[:8], total_in=0.0, total_out=0.0)
+    return graph, events
+
+
+def test_a_wallet_that_moved_nothing_is_never_a_candidate() -> None:
+    graph, events = thin_case_with_dead_ends()
+    candidates = UseCaseReportBuilder()._rank_dispersal_candidates(
+        graph, events, [], [], root_target=ROOT
+    )
+    listed = {candidate.address.lower() for candidate in candidates}
+    assert not (listed & {address.lower() for address in DEAD})
+
+
+def test_rows_added_to_fill_a_thin_list_are_marked_as_added() -> None:
+    graph, events = thin_case_with_dead_ends()
+    candidates = UseCaseReportBuilder()._rank_dispersal_candidates(
+        graph, events, [], [], root_target=ROOT
+    )
+    assert candidates
+    assert all(candidate.top_up for candidate in candidates)
+    assert all("no rule flagged" in candidate.justification.lower() for candidate in candidates)
+
+
+def test_a_holding_wallet_says_it_held_rather_than_routed() -> None:
+    graph, events = thin_case_with_dead_ends()
+    candidates = UseCaseReportBuilder()._rank_dispersal_candidates(
+        graph, events, [], [], root_target=ROOT
+    )
+    holding = next(c for c in candidates if c.address.lower() == "0x00000000000000000000000000000000000000a1")
+    assert "holding place rather than a hand-off" in holding.justification
+    assert "routed" not in holding.justification
+
+
+def test_a_list_with_enough_flagged_wallets_gets_no_top_up() -> None:
+    from app.models.schemas import ProtocolRoleFinding
+
+    graph, events = thin_case_with_dead_ends()
+    flagged = [
+        ProtocolRoleFinding(address=address, role="dispersal_hub", confidence=0.9, evidence={})
+        for address in [
+            "0x00000000000000000000000000000000000000a1",
+            "0x00000000000000000000000000000000000000a2",
+            "0x00000000000000000000000000000000000000ee",
+            "0x00000000000000000000000000000000000000a3",
+            "0x00000000000000000000000000000000000000a4",
+        ]
+    ]
+    candidates = UseCaseReportBuilder()._rank_dispersal_candidates(
+        graph, events, flagged, [], root_target=ROOT
+    )
+    assert candidates
+    assert not any(candidate.top_up for candidate in candidates)
+
+
+def test_the_action_line_counts_the_rows_added_to_fill_the_list() -> None:
+    graph, events = thin_case_with_dead_ends()
+    report = UseCaseReportBuilder().build(
+        graph, events, [], profile="incident_response", root_target=ROOT
+    )
+    line = next(a for a in report.recommended_actions if "dispersal candidate" in a)
+    assert "added because too few wallets were flagged" in line
