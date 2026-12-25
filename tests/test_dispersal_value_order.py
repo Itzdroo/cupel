@@ -252,3 +252,22 @@ def test_the_action_line_counts_the_rows_added_to_fill_the_list() -> None:
     )
     line = next(a for a in report.recommended_actions if "dispersal candidate" in a)
     assert "added because too few wallets were flagged" in line
+
+
+def test_the_action_line_does_not_claim_a_direction_for_the_added_rows() -> None:
+    """The rows say whether each added wallet passed value on or held it.
+
+    A sentence above the list that picked one answer contradicted the rows
+    underneath whenever the case was the other shape, so it reports both.
+    """
+
+    graph, events = thin_case_with_dead_ends()
+    report = UseCaseReportBuilder().build(
+        graph, events, [], profile="incident_response", root_target=ROOT
+    )
+    line = next(a for a in report.recommended_actions if "dispersal candidate" in a)
+    assert "whether the wallet passed the value on or is holding it" in line
+    assert "passed through" not in line
+    # The case's own rows are holding places, so a sentence claiming they
+    # passed the value on would be false right above them.
+    assert all("holding place" in c.justification for c in report.ranked_dispersal_candidates)
