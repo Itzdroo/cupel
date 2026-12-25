@@ -283,9 +283,13 @@ class UseCaseReportBuilder:
             top_up_count = sum(1 for candidate in ranked_candidates if candidate.top_up)
             top_up_str = ""
             if top_up_count:
+                # What the added rows are is on each row: some passed the value
+                # on and some are holding it. A sentence above the list that
+                # picked one of those answers contradicted the rows underneath.
                 top_up_str = (
-                    f" {top_up_count} of them were added because too few wallets were flagged in this window; "
-                    "those rows say so, and they are places the value passed through rather than suspects."
+                    f" {top_up_count} of them were added because too few wallets were flagged in this window. "
+                    "They are not findings: each one says on the row whether the wallet passed the value on "
+                    "or is holding it."
                 )
             actions.append(
                 f"{len(ranked_candidates)} dispersal candidate(s) are listed in value order, largest transfer first."
