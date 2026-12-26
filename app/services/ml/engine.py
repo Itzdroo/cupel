@@ -16,6 +16,18 @@ import networkx as nx
 
 from app.core.addressing import codec_for_family
 from app.core.chains import get_chain_config
+
+# Chains the model produces a ranking on. The artifact was fitted on Ethereum
+# wallet behaviour; scored on unchanged rows it inverts on TRON, so no ranking is
+# made there. Anything that points a reader at a ranking asks this rather than
+# repeating the chain name, so the report and the model cannot drift apart.
+RANKING_CHAINS = frozenset({"ethereum"})
+
+
+def ranking_supported(chain: str) -> bool:
+    """Whether a case on this chain gets a ranking at all."""
+
+    return chain in RANKING_CHAINS
 from app.core.config import APP_DIR
 from app.models.schemas import (
     AnomalyFinding,
@@ -84,7 +96,7 @@ class MlRiskEngine:
             protocol_addresses=protocol_addresses,
             burn_addresses=codec.burn_addresses,
         )
-        if chain != "ethereum":
+        if not ranking_supported(chain):
             # The model was fitted on Ethereum wallet behaviour and it does not
             # transfer. Scored on unchanged rows it ranks sanctioned TRON
             # wallets below ordinary ones (ROC AUC 0.345, and 0.462 inside the
