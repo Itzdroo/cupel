@@ -1,0 +1,52 @@
+# Keeps the public demo awake.
+#
+# Render's free tier sleeps an idle instance after 15 minutes, and a sleeping
+# instance can take a minute to answer again. Ten law firms and detective
+# agencies were sent this link on 25 Dec, so a first visit has to land on a live
+# page rather than a cold start.
+#
+# GitHub throttles scheduled workflows and can delay a run by several minutes at
+# peak. A ten-minute interval leaves a delayed run room to still arrive before
+# the instance sleeps; a fifteen-minute one would not.
+#
+# Cron runs in UTC: 07:00-01:00 IST is 01:30-19:30 UTC. Three lines because cron
+# cannot carry the half-hour offset on its own. 109 pings a day.
+#
+# One step, on purpose: a workflow that does real work on a schedule is a
+# different risk from a workflow that fetches one URL.
+name: Keep the demo warm
+
+on:
+  schedule:
+    - cron: "30,40,50 1 * * *"
+    - cron: "*/10 2-18 * * *"
+    - cron: "0,10,20,30 19 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: keep-warm
+  cancel-in-progress: false
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Request the health endpoint
+        run: |
+          set -uo pipefail
+          # One request is enough to wake the instance. A cold start can take a
+          # minute, so retry inside this step rather than calling the site down
+          # on its first slow answer.
+          for attempt in 1 2 3 4 5 6; do
+            code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 60 https://skelf.onrender.com/api/health || echo 000)
+            echo "attempt ${attempt}: HTTP ${code}"
+            if [ "${code}" = "200" ]; then
+              exit 0
+            fi
+            sleep 20
+          done
+          echo "the health endpoint did not answer 200 after six attempts"
+          exit 1
