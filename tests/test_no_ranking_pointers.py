@@ -121,3 +121,21 @@ def test_the_reading_guide_hides_the_ranking_lines_when_there_is_none() -> None:
     index = INDEX_HTML.read_text()
     assert 'id="guide-ranking"' in index
     assert 'id="guide-scores"' in index
+
+
+def test_the_panel_does_not_open_with_a_ranking_label_when_there_is_none() -> None:
+    """"Ranking signal, not a probability" describes a list of scores. On TRON
+    the panel shows the note that says there is no ranking, and nothing above it
+    should describe one."""
+
+    app = APP_JS.read_text()
+    assert 'note.textContent = ranked\n    ? `Ranking signal, not a probability. ${mlNoteText(ml)}`\n    : mlNoteText(ml);' in app
+    assert 'note.textContent = `Ranking signal, not a probability. ${mlNoteText(ml)}`;' not in app
+
+
+def test_the_candidate_list_is_not_called_ranked() -> None:
+    """The list is value order. Its tooltip called it a ranked list on every chain."""
+
+    app = APP_JS.read_text()
+    assert 'metric.title = "Click to toggle the candidate list";' in app
+    assert "toggle ranked candidate list" not in app
