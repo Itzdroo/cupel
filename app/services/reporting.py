@@ -37,6 +37,7 @@ class UseCaseReportBuilder:
         root_target: str | None = None,
         partial_wallets: frozenset[str] = frozenset(),
         coverage: Any | None = None,
+        ranking_available: bool = True,
     ) -> UseCaseReport:
         # The traced address is an input, not a discovered role. Incident
         # response treats it as the victim, so it is excluded there; the audit
@@ -60,6 +61,7 @@ class UseCaseReportBuilder:
             root_target=root_target,
             partial_wallets=partial_wallets,
             coverage=coverage,
+            ranking_available=ranking_available,
         )
 
     def detect_protocol_roles(
@@ -229,6 +231,7 @@ class UseCaseReportBuilder:
         ranked_candidates: list[RankedDispersalCandidate],
         events: list[DecodedTransferEvent],
         coverage: Any | None = None,
+        ranking_available: bool = True,
     ) -> list[str]:
         if not events:
             return [
@@ -291,11 +294,18 @@ class UseCaseReportBuilder:
                     "They are not findings: each one says on the row whether the wallet passed the value on "
                     "or is holding it."
                 )
-            actions.append(
-                f"{len(ranked_candidates)} dispersal candidate(s) are listed in value order, largest transfer first."
-                f"{top_up_str} "
+            # Where to start reading is only a ranking when one was produced. On
+            # a chain the model does not rank, the pointer goes to what the case
+            # does carry rather than to a list the reader will not find.
+            pointer = (
                 "Read the risk ranking first: value order and risk order answer different questions, and the wallet "
                 "to open first is the top of the risk ranking, not the top of this list."
+                if ranking_available
+                else "On this chain the report ranks nothing, so read the rule findings and the exit hop."
+            )
+            actions.append(
+                f"{len(ranked_candidates)} dispersal candidate(s) are listed in value order, largest transfer first."
+                f"{top_up_str} {pointer}"
             )
         actions.append("Export the report payload before widening the block range.")
         actions.append(
@@ -463,6 +473,7 @@ class UseCaseReportBuilder:
         root_target: str | None = None,
         partial_wallets: frozenset[str] = frozenset(),
         coverage: Any | None = None,
+        ranking_available: bool = True,
     ) -> UseCaseReport:
         dispersal_roles = [role for role in roles if role.role in {"dispersal_hub", "collector_wallet"}]
         exchange_roles = [role for role in roles if role.role == "exchange_candidate"]
@@ -510,6 +521,7 @@ class UseCaseReportBuilder:
                 ranked_candidates=ranked_candidates,
                 events=events,
                 coverage=coverage,
+                ranking_available=ranking_available,
             ),
             protocol_roles=dispersal_roles + exchange_roles + bridge_roles,
             ranked_dispersal_candidates=ranked_candidates,

@@ -23,7 +23,7 @@ from app.services.etherscan import EtherscanClient
 from app.services.feature_store import FeatureStore
 from app.services.graph_builder import GraphConstructionFactory
 from app.services.heuristics import ForensicsHeuristicsEngine
-from app.services.ml import MlRiskEngine
+from app.services.ml import MlRiskEngine, ranking_supported
 from app.services.wallet_history import HistoryBudget, WalletHistoryCache, WalletHistoryProvider
 from app.services.ingestion import IngestionEngine
 from app.services.persistence import AnalysisCache, provider_fingerprint
@@ -36,7 +36,7 @@ from app.services.web3_client import EthereumClient, provider_label
 logger = logging.getLogger(__name__)
 
 
-def exit_hop_highlight(hop) -> str:
+def exit_hop_highlight(hop, *, ranking_available: bool = True) -> str:
     """The first highlight: where the funds went first, and what the two lists are.
 
     The two lists start from different places. The value list measures hops
@@ -46,14 +46,23 @@ def exit_hop_highlight(hop) -> str:
     documented TRON case the two lists share one address and the exit hop is
     not in the value list at all, so a sentence saying the value list starts
     here described a correspondence nothing computes.
+
+    On a chain the model does not rank there is no second list, so the pointer
+    goes to what the case does carry: the rule findings and the exit hop.
     """
 
-    return (
+    where = (
+        "so it is not the same list as the risk ranking, which is the one that says which "
+        "wallet to read first."
+        if ranking_available
+        else "On this chain the report ranks nothing, so read the rule findings and the exit hop."
+    )
+    lead = (
         f"Funds first left the traced wallet to {hop.address} at block {hop.block_number} "
         f"({hop.amount:g} {hop.token_symbol}). The value list below is in value order, "
-        "with hops counted from the traced wallet, so it is not the same list as the "
-        "risk ranking, which is the one that says which wallet to read first."
+        "with hops counted from the traced wallet"
     )
+    return f"{lead}, {where}" if ranking_available else f"{lead}. {where}"
 
 
 class FlowAnalyzer:
@@ -252,6 +261,7 @@ class FlowAnalyzer:
             root_target=request.target,
             partial_wallets=partial_wallets,
             coverage=coverage,
+            ranking_available=ranking_supported(request.chain),
         )
         metadata = AnalysisMetadata(
             chain=request.chain,
@@ -299,7 +309,13 @@ class FlowAnalyzer:
             widen_limit=self.settings.ml_history_wallets,
         )
         if payload.ml_risk and payload.ml_risk.exit_hop:
-            report.highlights.insert(0, exit_hop_highlight(payload.ml_risk.exit_hop))
+            report.highlights.insert(
+                0,
+                exit_hop_highlight(
+                    payload.ml_risk.exit_hop,
+                    ranking_available=ranking_supported(request.chain),
+                ),
+            )
         if self.settings.cache_enabled and request.use_cache:
             self.cache.set(request, payload, provider_fingerprint=fingerprint)
         if get_chain_config(request.chain).family == "tron":

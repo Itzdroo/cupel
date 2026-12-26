@@ -401,6 +401,15 @@ function renderMlRisk(ml) {
   hopBox.replaceChildren();
   list.replaceChildren();
 
+  // The reading guide beside the graph tells a reader that a ranking exists and
+  // that the scores are a ranking signal. On a chain the model does not rank,
+  // neither sentence describes anything the page shows, so both go with it.
+  const ranked = (ml.ranking || []).length > 0;
+  const guideRanking = document.querySelector("#guide-ranking");
+  const guideScores = document.querySelector("#guide-scores");
+  if (guideRanking) guideRanking.hidden = !ranked;
+  if (guideScores) guideScores.hidden = !ranked;
+
   if (ml.exit_hop) {
     const eyebrow = document.createElement("span");
     eyebrow.className = "eyebrow";
@@ -1970,7 +1979,12 @@ function buildReportHtml(payload) {
        </div>`
     : `<p class="muted">No exit hop: every transfer out of the traced wallet landed on an exchange or a contract.</p>`;
 
-  const rankingRows = ml && ml.ranking && ml.ranking.length
+  // A case file that prints a Score / Band / Why it ranked table over an empty
+  // list tells the reader to look at a ranking that was never produced. On a
+  // chain the model does not rank, the table is replaced by the note that says
+  // why, and the footer stops describing scores that are not there.
+  const rankingAvailable = !!(ml && ml.ranking && ml.ranking.length);
+  const rankingRows = rankingAvailable
     ? ml.ranking
         .map((row) => {
           const why = (row.drivers || [])
@@ -1989,7 +2003,20 @@ function buildReportHtml(payload) {
           </tr>`;
         })
         .join("")
-    : `<tr><td colspan="5" class="muted">No ranked wallets for this case.</td></tr>`;
+    : "";
+
+  const rankingSection = rankingAvailable
+    ? `<table class="rank">
+      <thead><tr><th>#</th><th>Wallet</th><th>Score</th><th>Band</th><th>Why it ranked</th></tr></thead>
+      <tbody>${rankingRows}</tbody>
+    </table>`
+    : `<p class="muted">${escapeHtml((ml && ml.note) || "No ranking is produced for this case.")}</p>`;
+
+  const rankingCaveat = rankingAvailable
+    ? `Wallet scores rank suspects for triage. They are a ranking signal, not a probability, and each score
+      lists the features that produced it. Rule findings are the substantiated evidence.`
+    : `No wallet is scored on this chain, so this case file carries no ranking. Rule findings are the
+      substantiated evidence.`;
 
   const metricCells = Object.entries(report.key_metrics || {})
     .map(([key, value]) => `<div class="metric"><span>${escapeHtml(titleCase(key))}</span>${escapeHtml(String(value))}</div>`)
@@ -2081,10 +2108,7 @@ function buildReportHtml(payload) {
 
     <h2>Where the money went</h2>
     ${hopBlock}
-    <table class="rank">
-      <thead><tr><th>#</th><th>Wallet</th><th>Score</th><th>Band</th><th>Why it ranked</th></tr></thead>
-      <tbody>${rankingRows}</tbody>
-    </table>
+    ${rankingSection}
 
     <h2>Key metrics</h2>
     <div class="metrics">${metricCells}</div>
@@ -2108,8 +2132,7 @@ function buildReportHtml(payload) {
     ${list(provenanceLines(payload), "No caveats recorded for this case.")}
 
     <div class="caveat">
-      Wallet scores rank suspects for triage. They are a ranking signal, not a probability, and each score
-      lists the features that produced it. Rule findings are the substantiated evidence.
+      ${rankingCaveat}
     </div>
   </body>
 </html>`;
