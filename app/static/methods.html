@@ -120,8 +120,9 @@
         <p>
           Two things are reported rather than hidden: <strong>coverage</strong>, which says which wallets
           were only partly read and why, and <strong>conservation</strong>, which compares value in
-          against value out and names what it cannot account for. A wallet whose history could not be
-          read is marked as unread, never scored as a quiet one.
+          against value out and names what it cannot account for. A wallet whose wider history could not
+          be fetched is scored on the case window the trace already holds, and the case says so in a
+          note, rather than being scored as a wallet with no activity.
         </p>
       </section>
 
@@ -192,11 +193,11 @@
         </p>
         <p class="methods-note">
           It is provisional, and the app says so wherever a score appears. On the frozen evaluation set
-          &mdash; 342 labelled wallets, 284 of them read to the fetch cap &mdash; the shipped artifact
-          scores 0.8796 ROC AUC and 0.92 precision at 25. Those are upper bounds rather than estimates:
-          the busiest wallets were dropped from both classes, and restoring them can only add
-          high-scoring non-scam wallets to the top. The full caveats are in the model card in the
-          repository.
+          &mdash; 342 labelled wallets, of which 284 were read within the fetch cap and 58 were cut at
+          it and excluded &mdash; the shipped artifact scores 0.8796 ROC AUC and 0.92 precision at 25 on
+          the 284. Those are upper bounds rather than estimates: the busiest wallets were dropped from
+          both classes, and restoring them can only add high-scoring non-scam wallets to the top. The
+          full caveats are in the model card in the repository.
         </p>
         <p>
           <strong>The window matters more than the weights.</strong> The ranking is only as good as the
@@ -211,10 +212,11 @@
           high score means "read this one next", nothing more.
         </p>
         <p>
-          <strong>Scope.</strong> The model was fitted on Ethereum. Its TRON score is unvalidated: on
-          unchanged rows it ranks sanctioned TRON wallets below ordinary ones, so it must not be read as
-          a ranker there. TRON cases are traced and checked by the rules; the ranking on TRON is marked
-          as unvalidated wherever it appears.
+          <strong>Scope.</strong> The model was fitted on Ethereum. It does not transfer to TRON: on
+          unchanged rows it ranks sanctioned TRON wallets below ordinary ones, and at equal activity it
+          still inverts. So no ranking is produced on TRON at all &mdash; the case shows the exit hop,
+          the rules and the graph, and a note saying why there is no score. A TRON case is traced and
+          checked by the rules; it is not ranked.
         </p>
         <p>
           <strong>Training data.</strong> Public labels only: a public scam and phishing address
