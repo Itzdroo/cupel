@@ -440,7 +440,12 @@ function renderMlRisk(ml) {
     heading.textContent = `${total} wallet(s) received and did nothing else, so they carry no score${shown}`;
     list.append(heading, ...recipients.map(renderRecipientRow));
   }
-  note.textContent = `Ranking signal, not a probability. ${mlNoteText(ml)}`;
+  // "Ranking signal, not a probability" is a label for a list of scores. On a
+  // chain with no ranking the note that says so opens the panel instead, rather
+  // than a sentence describing a signal the panel does not show.
+  note.textContent = ranked
+    ? `Ranking signal, not a probability. ${mlNoteText(ml)}`
+    : mlNoteText(ml);
 }
 
 function renderRecipientRow(row) {
@@ -726,7 +731,7 @@ function renderReport(payload) {
     if (key === "dispersal_candidate_count" && report.ranked_dispersal_candidates?.length) {
       metric.classList.add("interactive");
       label.textContent = "Dispersal Candidates ▾";
-      metric.title = "Click to toggle ranked candidate list";
+      metric.title = "Click to toggle the candidate list";
       metric.addEventListener("click", () => {
         state.candidateListExpanded = !state.candidateListExpanded;
         renderReport(payload);
