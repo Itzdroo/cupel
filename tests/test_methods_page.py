@@ -58,7 +58,10 @@ def test_it_says_the_model_is_provisional_and_what_it_does_not_do() -> None:
     assert "provisional" in text
     assert "does not decide anything" in text
     assert "false positives" in text
-    assert "unvalidated" in text  # the TRON score
+    # The page used to promise an unvalidated ranking on TRON. The report no
+    # longer ranks TRON at all, so the page says that instead.
+    assert "no ranking is produced on tron" in text
+    assert "does not transfer" in text
 
 
 def test_it_says_who_the_product_is_not_for() -> None:
