@@ -1,9 +1,10 @@
 # Keeps the public demo awake.
 #
-# Render's free tier sleeps an idle instance after 15 minutes, and a sleeping
-# instance can take a minute to answer again. Ten law firms and detective
-# agencies were sent this link on 25 Dec, so a first visit has to land on a live
-# page rather than a cold start.
+# Render's free tier sleeps an idle instance after 15 minutes. A wake is not
+# instant: on 27 Dec a scheduled ping at 01:57:48 got 502s for 134 seconds and
+# the site answered 200 at 02:00:47, about three minutes after the ping landed.
+# So this job's success is not "the site was already warm" - it is "the ping
+# arrived". A slow wake is the normal case and must not paint the run red.
 #
 # GitHub throttles scheduled workflows and can delay a run by several minutes at
 # peak. A ten-minute interval leaves a delayed run room to still arrive before
@@ -22,6 +23,11 @@ on:
     - cron: "*/10 2-18 * * *"
     - cron: "0,10,20,30 19 * * *"
   workflow_dispatch:
+    inputs:
+      budget_seconds:
+        description: "Seconds to keep retrying before recording the wake as unfinished"
+        required: false
+        default: "300"
 
 permissions: {}
 
@@ -32,21 +38,39 @@ concurrency:
 jobs:
   ping:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    # The retry budget is five minutes; the job needs room around it.
+    timeout-minutes: 10
     steps:
       - name: Request the health endpoint
+        env:
+          BUDGET_SECONDS: ${{ inputs.budget_seconds || '300' }}
         run: |
           set -uo pipefail
-          # One request is enough to wake the instance. A cold start can take a
-          # minute, so retry inside this step rather than calling the site down
-          # on its first slow answer.
-          for attempt in 1 2 3 4 5 6; do
-            code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 60 https://skelf.onrender.com/api/health || echo 000)
-            echo "attempt ${attempt}: HTTP ${code}"
+          url="https://skelf.onrender.com/api/health"
+          budget="${BUDGET_SECONDS}"
+          interval=20
+          start=$(date +%s)
+          deadline=$((start + budget))
+          attempt=0
+          # One request is enough to wake the instance; the loop is there so a
+          # cold start that takes minutes still counts as a ping that arrived.
+          while :; do
+            attempt=$((attempt + 1))
+            code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 60 "$url" || true)
+            code="${code:-000}"
+            elapsed=$(( $(date +%s) - start ))
+            echo "attempt ${attempt} at ${elapsed}s: HTTP ${code}"
             if [ "${code}" = "200" ]; then
+              echo "awake after ${elapsed}s on attempt ${attempt}"
               exit 0
             fi
-            sleep 20
+            if [ "$(date +%s)" -ge "${deadline}" ]; then
+              # Not a failure: the ping landed, the instance is waking, and the
+              # next scheduled run will find it warm. Annotate it so a run that
+              # never sees a 200 is still visible in the Actions summary.
+              echo "::warning title=Cold start unfinished::${url} answered no 200 within ${budget}s over ${attempt} attempts (last: HTTP ${code}). The instance may still be waking; this run is not a failure."
+              echo "gave up after ${budget}s and ${attempt} attempts, last HTTP ${code}; the wake may still be in progress"
+              exit 0
+            fi
+            sleep "${interval}"
           done
-          echo "the health endpoint did not answer 200 after six attempts"
-          exit 1
