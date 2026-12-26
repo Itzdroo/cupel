@@ -163,6 +163,12 @@ def create_app() -> FastAPI:
         # page is checks run, which the API records.
         return FileResponse(STATIC_DIR / "check.html")
 
+    @app.get("/methods", include_in_schema=False)
+    def methods_page() -> FileResponse:
+        # The page that says how each part decides, and what it does not do. It
+        # is served as a file because it is prose, not an application view.
+        return FileResponse(STATIC_DIR / "methods.html")
+
     return app
 
 
