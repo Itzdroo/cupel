@@ -31,6 +31,10 @@ Where the two chains genuinely differ, and what is done about it:
 
 from __future__ import annotations
 
+import copy
+import threading
+from collections import OrderedDict
+
 import logging
 import math
 import random
@@ -60,6 +64,11 @@ TRC20_TRANSFER_TYPE = "Transfer"
 # the budget has to be spent in credits. Costs are from TronGrid's published
 # credit table: a TRC-20 transfer lookup is 200, and anything unlisted is 80.
 TRC20_LOOKUP_CREDITS = 200
+# How many per-address transfer reads one process keeps. A repeat of the same
+# window on the same case is then free instead of another credit-metered pass,
+# and the entry is copied on the way out because the caller stamps each row with
+# its analysis depth.
+MAX_TRANSFER_CACHE_ENTRIES = 512
 DEFAULT_CALL_CREDITS = 80
 
 
@@ -116,6 +125,10 @@ class TronClient:
     """TRC-20 transfers for one address, exposed as EVM-shaped transfer logs."""
 
     address_codec = TRON_CODEC
+    # Participant reads are independent, one credit-metered call each. The
+    # ingestion engine may run a level of them together; the client's limiters
+    # still decide the rate.
+    parallel_fetch_workers = 8
 
     def __init__(
         self,
@@ -133,6 +146,8 @@ class TronClient:
         self._timestamp_cache: dict[int, int] = {}
         self._block_ms_cache: dict[int, int] = {}
         self._token_cache: dict[str, TokenMetadata] = {}
+        self._transfer_cache: OrderedDict[tuple[str, int, int], list[dict[str, Any]]] = OrderedDict()
+        self._transfer_cache_lock = threading.Lock()
         self._slot_offset: int | None = None
         self._grid_checked = False
         self.warnings: list[str] = []
@@ -337,6 +352,14 @@ class TronClient:
     # -- transfers -------------------------------------------------------
 
     def _transfers_in_window(self, address: str, from_block: int, to_block: int) -> list[dict[str, Any]]:
+        cache_key = (address.lower(), int(from_block), int(to_block))
+        with self._transfer_cache_lock:
+            cached = self._transfer_cache.get(cache_key)
+            if cached is not None:
+                self._transfer_cache.move_to_end(cache_key)
+        if cached is not None:
+            return copy.deepcopy(cached)
+
         min_timestamp = self.timestamp_for_block(from_block)
         max_timestamp = self.timestamp_for_block(to_block)
         rows = self._fetch_trc20(address, min_timestamp, max_timestamp)
@@ -355,6 +378,10 @@ class TronClient:
             log = self._row_to_log(row, block_number)
             if log is not None:
                 logs.append(log)
+        with self._transfer_cache_lock:
+            self._transfer_cache[cache_key] = copy.deepcopy(logs)
+            while len(self._transfer_cache) > MAX_TRANSFER_CACHE_ENTRIES:
+                self._transfer_cache.popitem(last=False)
         return logs
 
     @staticmethod

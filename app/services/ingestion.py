@@ -1,10 +1,17 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 
 from app.models.schemas import AnalyzeRequest
 from app.services.web3_client import EthereumClient
+
+# How many participant reads one level may run at once. The client's own limiters
+# still bound the call and credit rate, so this only removes the latency each
+# call would otherwise spend waiting on the previous one; it cannot push a trace
+# past the ceiling the client enforces.
+MAX_PARALLEL_FETCHES = 8
 
 
 @dataclass
@@ -108,6 +115,9 @@ class IngestionEngine:
         frontier: list[tuple[str, int]] = [(root, 0)]
         while frontier:
             next_level: dict[str, tuple[str, int, float]] = {}
+            # Decide who this level reads first, in the same order as before, so
+            # the address budget, the depth reached and the warnings do not move.
+            to_read: list[tuple[str, int]] = []
             for address, depth in frontier:
                 key = _address_key(client, address)
                 if key in seen_addresses:
@@ -119,8 +129,24 @@ class IngestionEngine:
                     break
                 seen_addresses.add(key)
                 depth_reached = max(depth_reached, depth)
+                to_read.append((address, depth))
 
-                participant_logs = client.get_transfer_logs_for_participant(address, from_block, to_block)
+            # The reads themselves run together: on TRON each participant is one
+            # credit-metered call, and reading them one after another spent more
+            # time waiting on latency than on the rate limit the client enforces.
+            workers = min(int(getattr(client, "parallel_fetch_workers", 1)), len(to_read) or 1)
+            if workers > 1:
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    fetched = list(
+                        pool.map(
+                            lambda item: client.get_transfer_logs_for_participant(item[0], from_block, to_block),
+                            to_read,
+                        )
+                    )
+            else:
+                fetched = [client.get_transfer_logs_for_participant(address, from_block, to_block) for address, _ in to_read]
+
+            for (address, depth), participant_logs in zip(to_read, fetched):
                 for log in participant_logs:
                     log["analysisDepth"] = depth
                     remember_log(seen_logs, client.log_tx_hash(log), int(log["logIndex"]), log)
