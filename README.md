@@ -6,7 +6,7 @@ Skelf traces stolen crypto and tells an investigator where it went.
 
 Give it an address and a block range. It pulls every token and NFT transfer in that window, draws the money flow, runs rule checks, ranks the wallets downstream of the theft, and writes a report that a cyber-crime cell, a lawyer or a compliance team can hand to someone else.
 
-Ethereum and TRON are both traced today. TRON is where Indian scam and laundering flow actually moves, as USDT on TRC-20, so it is traced with the same graph, the same exit hop and the same explainable ranking as Ethereum.
+Ethereum and TRON are both traced today. TRON is where Indian scam and laundering flow actually moves, as USDT on TRC-20, so it is traced with the same graph, the same exit hop and the same rule checks as Ethereum. The risk ranking is Ethereum-only: the model was fitted on Ethereum behaviour and does not transfer to TRON, so TRON cases are traced and checked but not ranked.
 
 Live demo: <https://skelf.onrender.com/> (free tier, it sleeps when idle, first load takes about a minute)
 
@@ -76,14 +76,14 @@ Written plainly, because the demo is public and people will check:
 
 ## TRON
 
-TRON is a first-class chain here, not a bolt-on. A trace takes a TRON wallet, a block range and returns the same graph, rule findings, exit hop and ranked wallets as an Ethereum case.
+TRON is a first-class chain here, not a bolt-on. A trace takes a TRON wallet, a block range and returns the same graph, rule findings and exit hop as an Ethereum case. It does not return a risk ranking: see the last bullet below.
 
 - **What is traced.** TRC-20 token transfers involving the address, in both directions, decoded with the same decoder as the EVM path. USDT is the case that matters: almost all Indian scam flow settles as USDT on TRON.
 - **Addresses stay in their own form.** TRON addresses are base58 (`T...`). They are compared case-insensitively and always displayed exactly as the chain writes them.
 - **Block ranges are wider.** TRON blocks are 3 seconds, so the same wall-clock window is about 4x the block count. `TRON_MAX_BLOCK_RANGE` defaults to 50,000 blocks (about 42 hours) instead of the 5-block EVM cap, because a TRON query is address-scoped and costs the same whatever the range.
 - **The "Window" is a duration, not a block count.** The rule is "did this happen quickly", so the input is seconds: the default 24s is 2 blocks on Ethereum and 8 on TRON. Before this, the same 2-block window asked for 24s on Ethereum and 6s on TRON, and TRON carried a separate 20-block default to compensate. One conversion in `app/core/chains.py` turns the duration into the chain's blocks for every rule and every feature, capped at 60 blocks; when the cap binds, the payload says so.
 - **What differs under the hood.** TRON has no `eth_getLogs`; the trace uses the address-scoped TRC-20 transfer endpoint, which returns no block number and no log index. Block numbers are derived from TRON's fixed 3-second slot grid and checked against `getblockbynum`; the log index is derived from the transfer itself so de-duplication still works. The adapter produces the same log shape the rest of the pipeline already consumes, which is why the graph builder, the rule engine, the feature builder and the risk model are not forked.
-- **The model is the same model.** One feature schema (`cupel.ml.v2`), the same weights, the same per-wallet drivers. The scores were fitted on Ethereum wallet behaviour, so on TRON the note next to the ranking says the scores order the triage rather than calibrating a probability.
+- **The model is the same model, but it is not used for ranking on TRON.** One feature schema (`cupel.ml.v2`), the same weights, the same per-wallet drivers. Those weights were fitted on Ethereum wallet behaviour and they do not transfer: scored on unchanged rows the model ranks sanctioned TRON wallets below ordinary ones, and at equal activity it still inverts. So a TRON case produces no ranking at all, and the note where the ranking would be says why. The rules, the graph and the exit hop are the evidence on TRON.
 
 To try it, run locally with no extra configuration (the public TRON API is the default endpoint) and enter:
 

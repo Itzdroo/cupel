@@ -84,6 +84,36 @@ class MlRiskEngine:
             protocol_addresses=protocol_addresses,
             burn_addresses=codec.burn_addresses,
         )
+        if chain != "ethereum":
+            # The model was fitted on Ethereum wallet behaviour and it does not
+            # transfer. Scored on unchanged rows it ranks sanctioned TRON
+            # wallets below ordinary ones (ROC AUC 0.345, and 0.462 inside the
+            # activity stratum where both classes are equally busy), which is
+            # worse than chance. A score here reads as a ranking and is not one,
+            # so none is produced and the note says why: the rules and the graph
+            # are the evidence on this chain, and an investigator is better
+            # served by no number than by a misleading one.
+            return MlRiskAssessment(
+                chain=chain,
+                model_name=self.model.name,
+                model_version=self.model.version,
+                trained_on=self.model.trained_on,
+                feature_schema_version=self.model.feature_schema_version,
+                decision_threshold=self.model.decision_threshold,
+                exit_hop=exit_hop,
+                ranking=[],
+                recipients=[],
+                recipients_total=0,
+                wallets_scored=0,
+                note=(
+                    f"No wallet is ranked on {chain.upper()}. The model was fitted on Ethereum wallet "
+                    f"behaviour and it does not transfer to this chain: measured on unchanged rows it "
+                    f"ranks sanctioned {chain.upper()} wallets below ordinary ones, which is worse than "
+                    "chance, and at equal activity it still inverts. Showing a score here would read as "
+                    "a ranking and it is not one. The rule findings, the graph and the exit hop above "
+                    "are the evidence on this case."
+                ),
+            )
         profiles = build_profiles(events, narrow_block_window=narrow_block_window)
         excluded = (
             set(exchange_addresses)
@@ -487,12 +517,6 @@ def _note(
         )
     if findings:
         parts.append(f"{findings} rule finding(s) on this case are reported separately from the score.")
-    if chain != "ethereum":
-        parts.append(
-            f"The model was fitted on Ethereum wallet behaviour, so on {chain.upper()} these scores order "
-            "the triage rather than calibrating a probability; the features behind each score are the same "
-            "on both chains and are read the same way."
-        )
     if model.caveat:
         parts.append(model.caveat)
     return " ".join(parts)

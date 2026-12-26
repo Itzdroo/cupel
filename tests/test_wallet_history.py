@@ -225,7 +225,7 @@ def test_disabled_budget_supports_nothing(tmp_path: Path) -> None:
     assert provider.supports("ethereum") is False
 
 
-def test_engine_marks_the_note_when_the_case_chain_cannot_be_widened() -> None:
+def test_engine_does_not_fetch_or_rank_on_a_chain_the_model_was_not_fitted_on() -> None:
     from app.services.graph_builder import GraphConstructionFactory
     from app.services.ml.engine import MlRiskEngine
 
@@ -242,10 +242,12 @@ def test_engine_marks_the_note_when_the_case_chain_cannot_be_widened() -> None:
     )
     assert assessment is not None
     assert provider.asked == [], "an unsupported chain must not be fetched at all"
-    # The caveat belongs above the ranking, not at the end of the note: it says the
-    # numbers under it mean less than they look, so it has to be read before them.
-    assert assessment.window_only_note is not None
-    assert "available on Ethereum only" in assessment.window_only_note
+    # A case on a chain the model was not fitted on gets no ranking at all, so
+    # there is no ranking for a window-only caveat to sit above. The note says
+    # why the ranking is missing, which is the thing a reader needs first.
+    assert assessment.ranking == []
+    assert assessment.window_only_note is None
+    assert "No wallet is ranked on TRON" in assessment.note
     assert "available on Ethereum only" not in assessment.note
 
 

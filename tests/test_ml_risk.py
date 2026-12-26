@@ -231,3 +231,37 @@ def test_no_tie_means_no_tie_sentence() -> None:
     assessment = MlRiskEngine().assess(graph, events, [], target=VICTIM, profile="defi_audit")
     assert assessment is not None
     assert "share an identical score" not in assessment.note
+
+
+def test_tron_is_not_ranked_because_the_model_does_not_transfer() -> None:
+    """A score that inverts is worse than no score, so the case carries none.
+
+    Measured on unchanged rows the Ethereum model ranks sanctioned TRON wallets
+    below ordinary ones (ROC AUC 0.345, 0.462 inside the activity stratum), so a
+    TRON case shows the exit hop, the rules and the graph, and a note saying why
+    there is no ranking. The old note called the scores a triage order, which
+    read as a ranking and was not one.
+    """
+
+    events = peeling_case()
+    graph = GraphConstructionFactory().build(events, max_depth=3)
+    assessment = MlRiskEngine().assess(graph, events, [], target=VICTIM, chain="tron", profile="defi_audit")
+    assert assessment is not None
+    assert assessment.ranking == []
+    assert assessment.wallets_scored == 0
+    assert "No wallet is ranked on TRON" in assessment.note
+    assert "does not transfer" in assessment.note
+    assert "order the triage" not in assessment.note
+
+
+def test_ethereum_still_ranks_the_same_case() -> None:
+    """The control: withholding the ranking is scoped to the chain it fails on."""
+
+    events = peeling_case()
+    graph = GraphConstructionFactory().build(events, max_depth=3)
+    assessment = MlRiskEngine().assess(
+        graph, events, [], target=VICTIM, chain="ethereum", profile="defi_audit"
+    )
+    assert assessment is not None
+    assert assessment.ranking
+    assert "No wallet is ranked" not in assessment.note
