@@ -1,0 +1,274 @@
+<!doctype html>
+<html lang="en" data-theme="editorial">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Methods - Skelf</title>
+    <meta
+      name="description"
+      content="How Skelf decides: the trace, the rule checks, the ranking model, what each one does and does not do, and who the product is not for."
+    />
+    <link rel="stylesheet" href="/static/themes.css" />
+    <link rel="stylesheet" href="/static/styles.css" />
+    <style>
+      .methods-shell {
+        max-width: 820px;
+        margin: 0 auto;
+        padding: 0 44px 90px;
+        display: grid;
+        gap: 30px;
+      }
+      .methods-shell h2 {
+        margin: 8px 0 0;
+        font-size: 1.45rem;
+      }
+      .methods-shell h3 {
+        margin: 22px 0 0;
+        font-size: 1.05rem;
+      }
+      .methods-shell p,
+      .methods-shell li {
+        line-height: 1.65;
+      }
+      .methods-shell ul {
+        margin: 8px 0 0;
+        padding-left: 22px;
+        display: grid;
+        gap: 8px;
+      }
+      .methods-lede {
+        font-size: 1.08rem;
+      }
+      .methods-note {
+        border-left: 3px solid currentColor;
+        padding: 2px 0 2px 14px;
+        opacity: 0.85;
+      }
+      .methods-rule {
+        border-top: 1px solid rgba(127, 127, 127, 0.28);
+        padding-top: 18px;
+      }
+      .methods-meta {
+        font-size: 0.86rem;
+        opacity: 0.7;
+      }
+      @media (max-width: 700px) {
+        .methods-shell {
+          padding: 0 20px 60px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <h1>Skelf</h1>
+        <p class="brand-sub">Methods</p>
+      </div>
+      <div class="topbar-right">
+        <a class="topbar-link" href="/">Trace a wallet</a>
+        <a class="topbar-link" href="/check">Check a token contract</a>
+      </div>
+    </header>
+
+    <main class="methods-shell">
+      <section aria-label="What Skelf is">
+        <p class="methods-lede">
+          Skelf traces stolen crypto from one wallet and one block range: it pulls the transfers in
+          that window, draws the flow, runs named rule checks over it, ranks the wallets downstream of
+          the first hop out, and writes a report a cyber-crime cell, a lawyer or a compliance desk can
+          hand to someone else. It is built for small investigators working one complaint at a time,
+          with no analyst team and no budget for an enterprise licence.
+        </p>
+        <p>
+          This page says how each part decides, and what it does not do. Everything below describes code
+          that is running on the public demo today.
+        </p>
+      </section>
+
+      <section aria-label="Who Skelf is not for" class="methods-rule">
+        <h2>Who this is not for</h2>
+        <p>
+          Skelf is not an enterprise blockchain-intelligence platform. Chainalysis, TRM, Elliptic and
+          Breadcrumbs sell to exchanges, banks and large firms, on annual contracts, at enterprise
+          prices, with attribution to named entities, cross-chain clustering and support teams behind
+          them. If that is what you need, you should buy one of those: Skelf does not do it and does not
+          pretend to.
+        </p>
+        <p>
+          Skelf is for the people those platforms price out: a state or district cyber-crime cell taking
+          a crypto complaint with no tooling, a private investigator or detective agency working a
+          fraud, a lawyer or insolvency practitioner tracing funds for a client. It answers the first
+          question such a case turns on &mdash; where did the money go, and which wallet do I read first
+          &mdash; and it shows its reasoning so the answer can be defended.
+        </p>
+      </section>
+
+      <section aria-label="The trace" class="methods-rule">
+        <h2>The trace</h2>
+        <p>
+          Skelf reads historical ERC-20 and ERC-721 transfer logs from an EVM RPC provider, or TRC-20
+          transfers from TRON's HTTP API, decodes them with an ABI-aware fallback, and builds a
+          wallet-to-wallet graph for the block range you asked for. The block range is capped on the
+          public demo so one request cannot spend a month of quota; a local run raises it deliberately.
+        </p>
+        <p>
+          The <strong>exit hop</strong> is the first transfer out of the traced wallet that does not land
+          on a known exchange, a token contract, a protocol contract or a burn address. Everything after
+          it is treated as where the money is going.
+        </p>
+        <p>
+          Two things are reported rather than hidden: <strong>coverage</strong>, which says which wallets
+          were only partly read and why, and <strong>conservation</strong>, which compares value in
+          against value out and names what it cannot account for. A wallet whose history could not be
+          read is marked as unread, never scored as a quiet one.
+        </p>
+      </section>
+
+      <section aria-label="The rule checks" class="methods-rule">
+        <h2>The rule checks</h2>
+        <p>
+          Detection is rule-based and deterministic. The same transfers produce the same findings every
+          time, and each finding names the addresses in the path, the transactions behind it and the
+          counts it was decided on. There is no black box in this layer: the rules are arithmetic over
+          the transfers the trace already fetched, which is why a finding can be explained line by line
+          in a report or a charge sheet.
+        </p>
+        <h3>The pattern families</h3>
+        <ul>
+          <li>
+            <strong>Peeling chains</strong> &mdash; a run of transfers that each forward most of what
+            arrived to a fresh address, the shape of a wallet being walked to cash-out.
+          </li>
+          <li>
+            <strong>Splitters and fan-out</strong> &mdash; one sender paying several addresses inside a
+            short window, including fan-out to many distinct recipients at once.
+          </li>
+          <li>
+            <strong>Mixer and bridge interaction</strong> &mdash; movement consistent with a handoff to
+            a mixing service or a cross-chain bridge, reported as a touchpoint rather than a conclusion.
+          </li>
+          <li>
+            <strong>Flash-loan-funded transfers</strong> &mdash; a large same-block in-and-out that
+            resembles a flash-loan loop rather than a payment.
+          </li>
+          <li>
+            <strong>Liquidity drains and post-launch pulls</strong> &mdash; value arriving and then
+            leaving the same wallet again inside a narrow window, and the sudden broad outflow that
+            follows a token launch.
+          </li>
+          <li>
+            <strong>Exchange touchpoints</strong> &mdash; transfers to wallets in a registry built from
+            public explorer tags, which is what a freeze request is drafted against.
+          </li>
+        </ul>
+        <p>
+          Every rule also reports the checks that found nothing, with the count it compared, so a report
+          can say "no peeling chain in this window" instead of going quiet. Thresholds are configuration:
+          they are set per deployment and are not published here, because a published threshold is a
+          target to sit just under. The findings themselves are reproducible from the transfers they
+          name.
+        </p>
+      </section>
+
+      <section aria-label="The ranking model" class="methods-rule">
+        <h2>The ranking model, and what it is not</h2>
+        <p>
+          The ranking is a logistic regression over thirteen wallet-behaviour features, six of which
+          carry weight. The score is an intercept plus one term per feature, so any score decomposes
+          exactly into the features that produced it, and the API returns the top drivers beside each
+          wallet. That property is the reason the model is logistic and not a tree ensemble: a flag has
+          to survive being explained to someone who will cross-examine it.
+        </p>
+        <p>
+          <strong>What it does:</strong> it orders the wallets a case has already traced, so an
+          investigator reads the likeliest intermediaries first instead of working through the graph in
+          address order. It is a triage aid attached to one case.
+        </p>
+        <p>
+          <strong>What it does not do:</strong> it does not decide anything, it does not accuse anyone,
+          it does not see any chain data the rule engine has not already fetched, and it does not name
+          entities. The rule findings are the evidence; the score only says where to look first.
+        </p>
+        <p class="methods-note">
+          It is provisional, and the app says so wherever a score appears. On the frozen evaluation set
+          &mdash; 342 labelled wallets, 284 of them read to the fetch cap &mdash; the shipped artifact
+          scores 0.8796 ROC AUC and 0.92 precision at 25. Those are upper bounds rather than estimates:
+          the busiest wallets were dropped from both classes, and restoring them can only add
+          high-scoring non-scam wallets to the top. The full caveats are in the model card in the
+          repository.
+        </p>
+        <p>
+          <strong>The window matters more than the weights.</strong> The ranking is only as good as the
+          slice of history it is shown. Scored over the demo's default five-block window it is barely
+          better than chance; over a widened history the same artifact ranks well. When a score looks
+          wrong, read the coverage and the block range before the features.
+        </p>
+        <p>
+          <strong>False positives are a stated risk, not a footnote.</strong> The strongest feature is
+          value retained against value moved, so a legitimate wallet that passes value straight through
+          &mdash; a trader, a payment processor, a bridge user &mdash; can look like a scam wallet. A
+          high score means "read this one next", nothing more.
+        </p>
+        <p>
+          <strong>Scope.</strong> The model was fitted on Ethereum. Its TRON score is unvalidated: on
+          unchanged rows it ranks sanctioned TRON wallets below ordinary ones, so it must not be read as
+          a ranker there. TRON cases are traced and checked by the rules; the ranking on TRON is marked
+          as unvalidated wherever it appears.
+        </p>
+        <p>
+          <strong>Training data.</strong> Public labels only: a public scam and phishing address
+          blacklist, against ordinary wallets sampled away from the busy top of token-holder lists and
+          matched on activity. No case run through this product has ever been used for training.
+        </p>
+      </section>
+
+      <section aria-label="What is not published" class="methods-rule">
+        <h2>What is deliberately not published</h2>
+        <ul>
+          <li>Rule thresholds and the exact arithmetic constants behind each detector.</li>
+          <li>The contents of the exchange and bridge registry &mdash; those are other people's tags.</li>
+          <li>The training recipe: the sampling code, the label corpus and the feature-selection record.</li>
+        </ul>
+        <p>
+          Everything else about how a result was produced is meant to be checkable by the person
+          receiving it: the block range, the coverage, the findings with their counts, and the per-feature
+          contributions behind each score.
+        </p>
+      </section>
+
+      <section aria-label="Shipped and not shipped" class="methods-rule">
+        <h2>What is shipped, and what is not</h2>
+        <p><strong>Working today, on the demo:</strong></p>
+        <ul>
+          <li>Ethereum tracing: ERC-20 and ERC-721 transfers, graph, rules, ranking, JSON and PDF report.</li>
+          <li>TRON tracing: TRC-20 transfers from a wallet address, with the same rules and graph.</li>
+          <li>The token identity check, which compares a contract against the real USDT, USDC and DAI contracts.</li>
+          <li>This page, the demo, and the source, under the licence in the repository.</li>
+        </ul>
+        <p><strong>Not shipped, and not claimed:</strong></p>
+        <ul>
+          <li>Paid tiers, team case management, and an API with an uptime commitment.</li>
+          <li>A curated label corpus or named-entity attribution.</li>
+          <li>Other EVM chains: they are wired through the same registry but have only been smoke-tested.</li>
+          <li>TRC-721 (NFT) transfers on TRON, and TRON contract addresses as a trace root.</li>
+        </ul>
+      </section>
+
+      <section aria-label="Licence" class="methods-rule">
+        <h2>Licence</h2>
+        <p>
+          Skelf is source-available under the Business Source License 1.1. Read it, run it, and use it on
+          real cases, including in production, for the cases you or your organisation handle. The
+          binding terms are in <code>LICENSE</code>, with a plain summary in
+          <code>LICENSE-SUMMARY.md</code>.
+        </p>
+      </section>
+
+      <p class="methods-meta">
+        Last reviewed 26 December 2026. If something on this page and the demo disagree, the demo is
+        what the code does and this page is wrong; tell us and it gets fixed.
+      </p>
+    </main>
+  </body>
+</html>
