@@ -10,6 +10,14 @@ Ethereum and TRON are both traced today. TRON is where Indian scam and launderin
 
 Live demo: <https://skelf.onrender.com/> (free tier, it sleeps when idle, first load takes about a minute)
 
+## What it is, in one paragraph
+
+Skelf is a tracing tool for the investigators who cannot buy an enterprise platform: a state or district cyber-crime cell taking a crypto complaint with no tooling, a private investigator or detective agency working a fraud, a lawyer or insolvency practitioner tracing funds for a client. Give it one wallet and one block range and it pulls the transfers, draws the flow, runs named rule checks, ranks the wallets downstream of the first hop out, and writes a report you can hand to someone else. Shipped and working today: Ethereum (ERC-20 and ERC-721), TRON (TRC-20), the rule checks, the explainable logistic ranking, JSON and PDF export, and a free token-identity check. Not shipped: paid tiers, team case management, an API with an uptime commitment, other EVM chains beyond a smoke test, and TRC-721 on TRON. How each part decides, and what it does not do, is written up at `/methods` on the demo (`app/static/methods.html`).
+
+## Who it is not for
+
+Skelf is not an enterprise blockchain-intelligence platform, and it is not a replacement for one. Chainalysis, TRM, Elliptic and Breadcrumbs sell to exchanges, banks and large firms, on annual contracts at enterprise prices, with attribution to named entities, cross-chain clustering and a support team behind them. If you need that, buy one of those. Skelf is for the single complaint, the small case, the investigator with a wallet address and no budget for a seat licence, and it stops at the first question such a case turns on: where did the money go, and which wallet do I read first.
+
 ## What it does
 
 - **Trace.** Ingests historical ERC-20 and ERC-721 transfer logs from an EVM RPC provider, or TRC-20 transfers from TRON's HTTP API, decodes them with ABI-aware fallback, and builds a wallet-to-wallet flow graph.
