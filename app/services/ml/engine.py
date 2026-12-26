@@ -368,8 +368,9 @@ class MlRiskEngine:
             history_fallback_note = (
                 f"{fallbacks} of the {widened} widened wallet(s) were read from a second source because "
                 f"the first refused: {named_text}. Their scores rest on a different provider than the "
-                "rest of the list, so treat a difference between them and their neighbours with that in "
-                "mind."
+                "rest of the list, and the order can move with them: a wallet here may sit above or "
+                "below a neighbour it would not sit beside on one source alone. Read the order as this "
+                "case's order, not a fixed property of the wallet."
             )
 
         history_retry_note = None

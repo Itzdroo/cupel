@@ -84,3 +84,30 @@ def test_the_model_note_renders_the_retry_sentence() -> None:
     body = source[start : source.index("function mlNoteWithFallback", start)]
     assert "mlNoteWithFallback(ml)" in body, "the fallback note was dropped when the retry note was added"
     assert "retried" in body
+
+
+def test_the_fallback_sentence_says_the_order_moves_too() -> None:
+    """A provider swap changes which wallets rank, not only how they score.
+
+    Measured on 284 frozen-set wallets re-read through a different provider: the
+    top five shared two wallets with the single-source top five, and one scam
+    wallet fell from 0.995 to 0.025. An investigator comparing two cases of the
+    same wallet would otherwise read one of them as wrong.
+    """
+
+    import inspect
+
+    from app.services.ml.engine import MlRiskEngine
+
+    source = inspect.getsource(MlRiskEngine.assess)
+    assert "the order can move with them" in source, "the fallback note does not say the order moves"
+    assert "not a fixed property of the wallet" in source
+    assert "so treat a difference between them and their neighbours" not in source, (
+        "the old sentence only warned about score differences"
+    )
+
+
+def test_the_methods_page_tells_a_reader_the_order_is_the_cases() -> None:
+    methods = (APP_JS.parent / "methods.html").read_text()
+    assert "The order belongs to the case, not to the wallet." in methods
+    assert "the order can change with it, not only the scores" in methods
