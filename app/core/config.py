@@ -60,7 +60,7 @@ class Settings(BaseModel):
     # ceiling for requests without a key, so it is the default that is safe for
     # every deployment; raise it to the account's per-second limit when a key is
     # configured and the dashboard shows a higher one.
-    tron_credits_per_second: int = Field(default=300, ge=1, le=100_000)
+    tron_credits_per_second: int = Field(default=1000, ge=1, le=100_000)
     database_url: str | None = None
     admin_key: str | None = None
     analytics_db_path: Path = Field(default=APP_DIR.parent / "data" / "analytics.sqlite3")
@@ -122,7 +122,7 @@ class Settings(BaseModel):
                 int(os.getenv("TRON_BALANCE_LOOKUP_LIMIT", "40")) if balance_lookup_enabled else 0
             ),
             tron_calls_per_second=int(os.getenv("TRON_CALLS_PER_SECOND", "5")),
-            tron_credits_per_second=int(os.getenv("TRON_CREDITS_PER_SECOND", "300")),
+            tron_credits_per_second=int(os.getenv("TRON_CREDITS_PER_SECOND", "1000")),
             database_url=os.getenv("DATABASE_URL") or None,
             admin_key=os.getenv("ADMIN_KEY") or None,
             analytics_db_path=Path(os.getenv("ANALYTICS_DB_PATH", str(APP_DIR.parent / "data" / "analytics.sqlite3"))),
